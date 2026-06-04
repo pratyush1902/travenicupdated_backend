@@ -1,0 +1,66 @@
+{
+  "days": [
+    {
+      "dayNumber": 1,
+      "destinationId": "a3c454a5-c3fb-4d0b-90a4-ecb068d9427b",
+      "spots": [
+        {
+          "title": "Jakhu Hill Temple",
+          "spotId": "3db4f2ce-c960-46fa-a0a9-fb8adf7ef6fa"
+        },
+        {
+          "title": "Christ Church Square",
+          "spotId": "7bbdfa51-6015-44ba-b9cf-5f707667972f"
+        },
+        {
+          "title": "Annandale Museum",
+          "spotId": "db8b9c90-78db-4683-8f06-c838df761188"
+        },
+        {
+          "title": "Tara Devi Hill",
+          "spotId": "693bd724-8e6c-4467-b037-99ed2a86a7b4"
+        }
+      ]
+    },
+    {
+      "dayNumber": 2,
+      "destinationId": "a3c454a5-c3fb-4d0b-90a4-ecb068d9427b",
+      "spots": [
+        {
+          "title": "The Ridge Mall",
+          "spotId": "55681a03-87ee-4fd8-933f-f4a34c602040"
+        },
+        {
+          "title": "Mall Road Central",
+          "spotId": "a7086386-f193-4be8-85d2-027e47aa719f"
+        }
+      ]
+    },
+    {
+      "dayNumber": 3,
+      "destinationId": "774c47aa-66a5-4335-ba17-74ea37226a9e",
+      "spots": [
+        {
+          "title": "Parvati River Trail",
+          "spotId": "1871b42d-c660-43a5-bc0f-c3c3d35dca84"
+        },
+        {
+          "title": "Kasol Local Market",
+          "spotId": "9f3d250c-c882-4d1d-9692-5bf4a035b3f0"
+        },
+        {
+          "title": "Grahan Trek Base camp",
+          "spotId": "6a234354-e6c6-41e4-9d07-63f58a8be2c6"
+        },
+        {
+          "title": "Chalal Village Hike",
+          "spotId": "9e19ecdb-e43d-4925-9803-3271879ce056"
+        }
+      ]
+    }
+  ],
+  "checks": {
+    "no_repeats": true,
+    "multi_dest": true
+  }
+}

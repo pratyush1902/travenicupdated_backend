@@ -1,0 +1,2321 @@
+{
+  "timestamp": "2026-03-17T14:03:27.886Z",
+  "tables": [
+    {
+      "name": "slots",
+      "rowCount": 1,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "day_id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "slot_type",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "start_time",
+          "type": "character varying",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "end_time",
+          "type": "character varying",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "position",
+          "type": "integer",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "day_id",
+          "referencedTable": "itinerary_days",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "slots_pkey",
+          "definition": "CREATE UNIQUE INDEX slots_pkey ON public.slots USING btree (id)"
+        },
+        {
+          "name": "slots_day_id_idx",
+          "definition": "CREATE INDEX slots_day_id_idx ON public.slots USING btree (day_id)"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "532c99d8-9a07-4136-b6c8-181745ff7e66",
+          "day_id": "3174ee45-a14a-4207-8ef0-f1386c95a359",
+          "slot_type": "MORNING",
+          "start_time": "09:00",
+          "end_time": "12:00",
+          "position": 0,
+          "createdAt": "2026-03-17T09:00:48.664Z",
+          "updatedAt": "2026-03-17T09:00:48.664Z"
+        }
+      ]
+    },
+    {
+      "name": "blocks",
+      "rowCount": 1,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "slot_id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "block_type",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "spot_id",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "title",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "start_time",
+          "type": "character varying",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "end_time",
+          "type": "character varying",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "duration",
+          "type": "integer",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "order_index",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "metadata",
+          "type": "jsonb",
+          "nullable": true,
+          "default": "'{}'::jsonb"
+        },
+        {
+          "name": "from_spot_id",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "to_spot_id",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "distance_km",
+          "type": "double precision",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "travel_time_minutes",
+          "type": "integer",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "slot_id",
+          "referencedTable": "slots",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "spot_id",
+          "referencedTable": "travel_spots",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "from_spot_id",
+          "referencedTable": "travel_spots",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "to_spot_id",
+          "referencedTable": "travel_spots",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "blocks_pkey",
+          "definition": "CREATE UNIQUE INDEX blocks_pkey ON public.blocks USING btree (id)"
+        },
+        {
+          "name": "blocks_slot_id_idx",
+          "definition": "CREATE INDEX blocks_slot_id_idx ON public.blocks USING btree (slot_id)"
+        },
+        {
+          "name": "blocks_spot_id_idx",
+          "definition": "CREATE INDEX blocks_spot_id_idx ON public.blocks USING btree (spot_id)"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "2393686a-29d7-4b5e-b5ef-e5ad4b40c234",
+          "slot_id": "532c99d8-9a07-4136-b6c8-181745ff7e66",
+          "block_type": "SPOT",
+          "spot_id": "25940d61-df21-4e66-a2fa-f6d481779c4f",
+          "title": "Umiam Lake",
+          "description": null,
+          "start_time": "09:00",
+          "end_time": "11:00",
+          "duration": 120,
+          "order_index": 0,
+          "metadata": {},
+          "from_spot_id": null,
+          "to_spot_id": null,
+          "distance_km": null,
+          "travel_time_minutes": null,
+          "createdAt": "2026-03-17T09:00:48.668Z",
+          "updatedAt": "2026-03-17T09:00:48.668Z"
+        }
+      ]
+    },
+    {
+      "name": "travel_routes",
+      "rowCount": 0,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "fromSpotId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "toSpotId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "distanceKm",
+          "type": "double precision",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "travelTimeMinutes",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "travelMode",
+          "type": "character varying",
+          "nullable": false,
+          "default": "'car'::character varying"
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "geometry",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "fromSpotId",
+          "referencedTable": "travel_spots",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "toSpotId",
+          "referencedTable": "travel_spots",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "travel_routes_pkey",
+          "definition": "CREATE UNIQUE INDEX travel_routes_pkey ON public.travel_routes USING btree (id)"
+        },
+        {
+          "name": "travel_routes_fromSpotId_toSpotId_travelMode_key",
+          "definition": "CREATE UNIQUE INDEX \"travel_routes_fromSpotId_toSpotId_travelMode_key\" ON public.travel_routes USING btree (\"fromSpotId\", \"toSpotId\", \"travelMode\")"
+        }
+      ],
+      "sampleRecords": []
+    },
+    {
+      "name": "trip_days",
+      "rowCount": 4,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "dayNumber",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "date",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "tripId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "tripId",
+          "referencedTable": "trips",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "trip_days_pkey",
+          "definition": "CREATE UNIQUE INDEX trip_days_pkey ON public.trip_days USING btree (id)"
+        },
+        {
+          "name": "trip_days_tripId_dayNumber_key",
+          "definition": "CREATE UNIQUE INDEX \"trip_days_tripId_dayNumber_key\" ON public.trip_days USING btree (\"tripId\", \"dayNumber\")"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "e80fae1e-cdb1-47e3-81ea-683e126fd85c",
+          "dayNumber": 1,
+          "date": "2026-03-20T00:00:00.000Z",
+          "tripId": "ec7bbc40-d888-47aa-8291-89cf4a409921",
+          "createdAt": "2026-03-17T10:38:00.900Z",
+          "updatedAt": "2026-03-17T10:38:00.900Z"
+        },
+        {
+          "id": "d724308c-cb83-431b-b442-456e42154e60",
+          "dayNumber": 2,
+          "date": "2026-03-21T00:00:00.000Z",
+          "tripId": "ec7bbc40-d888-47aa-8291-89cf4a409921",
+          "createdAt": "2026-03-17T10:38:00.900Z",
+          "updatedAt": "2026-03-17T10:38:00.900Z"
+        },
+        {
+          "id": "a6dfa0d6-3809-47b8-8974-7c56fe222b8b",
+          "dayNumber": 3,
+          "date": "2026-03-22T00:00:00.000Z",
+          "tripId": "ec7bbc40-d888-47aa-8291-89cf4a409921",
+          "createdAt": "2026-03-17T10:38:00.900Z",
+          "updatedAt": "2026-03-17T10:38:00.900Z"
+        }
+      ]
+    },
+    {
+      "name": "itinerary_items",
+      "rowCount": 12,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "orderIndex",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "startTime",
+          "type": "character varying",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "endTime",
+          "type": "character varying",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "notes",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "tripDayId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "travelSpotId",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "activityId",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "tripDayId",
+          "referencedTable": "trip_days",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "travelSpotId",
+          "referencedTable": "travel_spots",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "activityId",
+          "referencedTable": "activities",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "itinerary_items_pkey",
+          "definition": "CREATE UNIQUE INDEX itinerary_items_pkey ON public.itinerary_items USING btree (id)"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "f6bb0338-0394-4dbb-adf6-d3f1d4a0034b",
+          "orderIndex": 1,
+          "startTime": "09:00",
+          "endTime": "12:00",
+          "notes": "AI generated morning visit",
+          "tripDayId": "e80fae1e-cdb1-47e3-81ea-683e126fd85c",
+          "travelSpotId": "25940d61-df21-4e66-a2fa-f6d481779c4f",
+          "activityId": null,
+          "createdAt": "2026-03-17T10:38:00.926Z",
+          "updatedAt": "2026-03-17T10:38:00.926Z"
+        },
+        {
+          "id": "31d63cfe-bda6-4080-9664-0a639c5f3266",
+          "orderIndex": 2,
+          "startTime": "14:00",
+          "endTime": "17:00",
+          "notes": "AI generated afternoon visit",
+          "tripDayId": "e80fae1e-cdb1-47e3-81ea-683e126fd85c",
+          "travelSpotId": "084ecb27-7e7e-4066-9a29-82f028b889d6",
+          "activityId": null,
+          "createdAt": "2026-03-17T10:38:00.926Z",
+          "updatedAt": "2026-03-17T10:38:00.926Z"
+        },
+        {
+          "id": "cd4a8868-a779-4513-b6ba-8267faa901ac",
+          "orderIndex": 3,
+          "startTime": "19:00",
+          "endTime": "21:00",
+          "notes": "AI generated evening visit",
+          "tripDayId": "e80fae1e-cdb1-47e3-81ea-683e126fd85c",
+          "travelSpotId": "9a62b55a-00da-4914-851b-17d49ffd6728",
+          "activityId": null,
+          "createdAt": "2026-03-17T10:38:00.926Z",
+          "updatedAt": "2026-03-17T10:38:00.926Z"
+        }
+      ]
+    },
+    {
+      "name": "activities",
+      "rowCount": 2,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "title",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "pricePerPerson",
+          "type": "double precision",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "isBookable",
+          "type": "boolean",
+          "nullable": false,
+          "default": "true"
+        },
+        {
+          "name": "imageUrl",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "difficulty",
+          "type": "character varying",
+          "nullable": false,
+          "default": "'Moderate'::character varying"
+        },
+        {
+          "name": "durationMinutes",
+          "type": "integer",
+          "nullable": false,
+          "default": "60"
+        },
+        {
+          "name": "spot_id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "vendorRequired",
+          "type": "boolean",
+          "nullable": false,
+          "default": "false"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "spot_id",
+          "referencedTable": "travel_spots",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "activities_pkey",
+          "definition": "CREATE UNIQUE INDEX activities_pkey ON public.activities USING btree (id)"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "24e17506-24f4-48f4-b5e4-e98a51a924bd",
+          "title": "Kayaking",
+          "description": "Kayak in the lake.",
+          "pricePerPerson": 500,
+          "isBookable": true,
+          "imageUrl": null,
+          "createdAt": "2026-03-17T09:00:48.627Z",
+          "updatedAt": "2026-03-17T09:00:48.627Z",
+          "difficulty": "Moderate",
+          "durationMinutes": 60,
+          "spot_id": "25940d61-df21-4e66-a2fa-f6d481779c4f",
+          "vendorRequired": false
+        },
+        {
+          "id": "3ed5ad4e-6029-48cf-a3bf-288c944c29c4",
+          "title": "Boating",
+          "description": "Speed boat ride.",
+          "pricePerPerson": 300,
+          "isBookable": true,
+          "imageUrl": null,
+          "createdAt": "2026-03-17T09:00:48.633Z",
+          "updatedAt": "2026-03-17T09:00:48.633Z",
+          "difficulty": "Moderate",
+          "durationMinutes": 60,
+          "spot_id": "25940d61-df21-4e66-a2fa-f6d481779c4f",
+          "vendorRequired": false
+        }
+      ]
+    },
+    {
+      "name": "bill_items",
+      "rowCount": 0,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "quantity",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "unitPrice",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "totalPrice",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "billId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "billId",
+          "referencedTable": "bills",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "bill_items_pkey",
+          "definition": "CREATE UNIQUE INDEX bill_items_pkey ON public.bill_items USING btree (id)"
+        }
+      ],
+      "sampleRecords": []
+    },
+    {
+      "name": "bills",
+      "rowCount": 0,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "billNumber",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "subtotal",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "taxAmount",
+          "type": "integer",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "grandTotal",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "bookingId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "isPaid",
+          "type": "boolean",
+          "nullable": false,
+          "default": "false"
+        },
+        {
+          "name": "platformFee",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "bookingId",
+          "referencedTable": "bookings",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "bills_pkey",
+          "definition": "CREATE UNIQUE INDEX bills_pkey ON public.bills USING btree (id)"
+        },
+        {
+          "name": "bills_billNumber_key",
+          "definition": "CREATE UNIQUE INDEX \"bills_billNumber_key\" ON public.bills USING btree (\"billNumber\")"
+        },
+        {
+          "name": "bills_bookingId_key",
+          "definition": "CREATE UNIQUE INDEX \"bills_bookingId_key\" ON public.bills USING btree (\"bookingId\")"
+        }
+      ],
+      "sampleRecords": []
+    },
+    {
+      "name": "destinations",
+      "rowCount": 1,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "imageUrl",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "stateId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "avgDays",
+          "type": "integer",
+          "nullable": false,
+          "default": "2"
+        },
+        {
+          "name": "priorityScore",
+          "type": "integer",
+          "nullable": false,
+          "default": "5"
+        },
+        {
+          "name": "slug",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "type",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": "'city'::\"DestinationType\""
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "stateId",
+          "referencedTable": "states",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "destinations_pkey",
+          "definition": "CREATE UNIQUE INDEX destinations_pkey ON public.destinations USING btree (id)"
+        },
+        {
+          "name": "destinations_name_stateId_key",
+          "definition": "CREATE UNIQUE INDEX \"destinations_name_stateId_key\" ON public.destinations USING btree (name, \"stateId\")"
+        },
+        {
+          "name": "destinations_slug_key",
+          "definition": "CREATE UNIQUE INDEX destinations_slug_key ON public.destinations USING btree (slug)"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "5e7e15ab-26e3-4661-8345-da62db09b1a2",
+          "name": "Shillong",
+          "description": "The Scotland of the East.",
+          "imageUrl": null,
+          "stateId": "964d550f-5bb7-4c85-97c8-4bb70c9fbbf1",
+          "createdAt": "2026-03-17T09:00:48.603Z",
+          "updatedAt": "2026-03-17T09:00:48.603Z",
+          "avgDays": 2,
+          "priorityScore": 5,
+          "slug": "shillong",
+          "type": "city"
+        }
+      ]
+    },
+    {
+      "name": "states",
+      "rowCount": 1,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "code",
+          "type": "character varying",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "imageUrl",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "country",
+          "type": "text",
+          "nullable": false,
+          "default": "'India'::text"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [],
+      "indexes": [
+        {
+          "name": "states_pkey",
+          "definition": "CREATE UNIQUE INDEX states_pkey ON public.states USING btree (id)"
+        },
+        {
+          "name": "states_name_key",
+          "definition": "CREATE UNIQUE INDEX states_name_key ON public.states USING btree (name)"
+        },
+        {
+          "name": "states_code_key",
+          "definition": "CREATE UNIQUE INDEX states_code_key ON public.states USING btree (code)"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "964d550f-5bb7-4c85-97c8-4bb70c9fbbf1",
+          "name": "Meghalaya",
+          "code": "ML",
+          "description": "The Abode of Clouds.",
+          "imageUrl": null,
+          "createdAt": "2026-03-17T09:00:48.597Z",
+          "updatedAt": "2026-03-17T09:00:48.597Z",
+          "country": "India"
+        }
+      ]
+    },
+    {
+      "name": "trips",
+      "rowCount": 2,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "title",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "startDate",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "endDate",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "totalBudget",
+          "type": "double precision",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "status",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": "'DRAFT'::\"TripStatus\""
+        },
+        {
+          "name": "userId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "destinationId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "travelerCount",
+          "type": "integer",
+          "nullable": false,
+          "default": "1"
+        },
+        {
+          "name": "stateId",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "travelStyle",
+          "type": "text",
+          "nullable": true,
+          "default": "'Balanced'::text"
+        },
+        {
+          "name": "travelType",
+          "type": "text",
+          "nullable": true,
+          "default": "'Adventure'::text"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "userId",
+          "referencedTable": "users",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "destinationId",
+          "referencedTable": "destinations",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "stateId",
+          "referencedTable": "states",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "trips_pkey",
+          "definition": "CREATE UNIQUE INDEX trips_pkey ON public.trips USING btree (id)"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "ec7bbc40-d888-47aa-8291-89cf4a409921",
+          "title": "trip",
+          "startDate": "2026-03-20T00:00:00.000Z",
+          "endDate": "2026-03-23T00:00:00.000Z",
+          "totalBudget": null,
+          "status": "DRAFT",
+          "userId": "ae89c1e0-1ac5-4bf0-98c9-9af822565d6a",
+          "createdAt": "2026-03-17T10:38:00.876Z",
+          "updatedAt": "2026-03-17T10:38:00.876Z",
+          "destinationId": "5e7e15ab-26e3-4661-8345-da62db09b1a2",
+          "travelerCount": 1,
+          "stateId": "964d550f-5bb7-4c85-97c8-4bb70c9fbbf1",
+          "travelStyle": "Balanced",
+          "travelType": "Adventure"
+        },
+        {
+          "id": "aebaf411-bdf3-4ae7-b783-ae3b1b935a0b",
+          "title": "Shillong Exploration",
+          "startDate": "2026-03-17T09:00:48.633Z",
+          "endDate": "2026-03-20T09:00:48.633Z",
+          "totalBudget": null,
+          "status": "ONGOING",
+          "userId": "49552901-a0cb-49c6-8f0f-dfd80df9f459",
+          "createdAt": "2026-03-17T09:00:48.637Z",
+          "updatedAt": "2026-03-17T09:31:22.348Z",
+          "destinationId": "5e7e15ab-26e3-4661-8345-da62db09b1a2",
+          "travelerCount": 1,
+          "stateId": null,
+          "travelStyle": "Balanced",
+          "travelType": "Adventure"
+        }
+      ]
+    },
+    {
+      "name": "booking_status_log",
+      "rowCount": 0,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "fromStatus",
+          "type": "USER-DEFINED",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "toStatus",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "note",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "bookingId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "bookingId",
+          "referencedTable": "bookings",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "booking_status_log_pkey",
+          "definition": "CREATE UNIQUE INDEX booking_status_log_pkey ON public.booking_status_log USING btree (id)"
+        }
+      ],
+      "sampleRecords": []
+    },
+    {
+      "name": "bookings",
+      "rowCount": 0,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "bookingRef",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "numberOfPersons",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "totalAmount",
+          "type": "double precision",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "razorpayOrderId",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "razorpayPaymentId",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "status",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": "'PENDING'::\"BookingStatus\""
+        },
+        {
+          "name": "userId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "tripId",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "activityId",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "userId",
+          "referencedTable": "users",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "tripId",
+          "referencedTable": "trips",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "activityId",
+          "referencedTable": "activities",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "bookings_pkey",
+          "definition": "CREATE UNIQUE INDEX bookings_pkey ON public.bookings USING btree (id)"
+        },
+        {
+          "name": "bookings_bookingRef_key",
+          "definition": "CREATE UNIQUE INDEX \"bookings_bookingRef_key\" ON public.bookings USING btree (\"bookingRef\")"
+        }
+      ],
+      "sampleRecords": []
+    },
+    {
+      "name": "users",
+      "rowCount": 2,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "fullName",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "email",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "passwordHash",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "phone",
+          "type": "character varying",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "avatarUrl",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "role",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": "'TRAVELER'::\"UserRole\""
+        },
+        {
+          "name": "isVerified",
+          "type": "boolean",
+          "nullable": false,
+          "default": "false"
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "aiGenerationsCount",
+          "type": "integer",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "plan",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": "'FREE'::\"UserPlan\""
+        },
+        {
+          "name": "googleId",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "isGoogleUser",
+          "type": "boolean",
+          "nullable": false,
+          "default": "false"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [],
+      "indexes": [
+        {
+          "name": "users_pkey",
+          "definition": "CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)"
+        },
+        {
+          "name": "users_email_key",
+          "definition": "CREATE UNIQUE INDEX users_email_key ON public.users USING btree (email)"
+        },
+        {
+          "name": "users_googleId_key",
+          "definition": "CREATE UNIQUE INDEX \"users_googleId_key\" ON public.users USING btree (\"googleId\")"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "ae89c1e0-1ac5-4bf0-98c9-9af822565d6a",
+          "fullName": "Pratyush kumar",
+          "email": "pratyushbndm@gmail.com",
+          "passwordHash": "$2b$12$T72xXKiSmOr3GdVxqfevq.lKEkFZztjcLrNZBRRmI0Yq.xMoqxQcC",
+          "phone": null,
+          "avatarUrl": null,
+          "role": "TRAVELER",
+          "isVerified": false,
+          "createdAt": "2026-03-17T10:37:43.753Z",
+          "updatedAt": "2026-03-17T10:37:43.753Z",
+          "aiGenerationsCount": 0,
+          "plan": "FREE",
+          "googleId": null,
+          "isGoogleUser": false
+        },
+        {
+          "id": "49552901-a0cb-49c6-8f0f-dfd80df9f459",
+          "fullName": "Admin User",
+          "email": "admin@travenic.com",
+          "passwordHash": "$2b$12$UPFUBQb7.2Vx0RbOvHpotezx3CcGIywrMdsnagBV3jbKs6V1rxotC",
+          "phone": null,
+          "avatarUrl": null,
+          "role": "ADMIN",
+          "isVerified": true,
+          "createdAt": "2026-03-17T09:00:48.591Z",
+          "updatedAt": "2026-03-17T14:03:21.243Z",
+          "aiGenerationsCount": 0,
+          "plan": "PRO",
+          "googleId": null,
+          "isGoogleUser": false
+        }
+      ]
+    },
+    {
+      "name": "travel_spots",
+      "rowCount": 3,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "latitude",
+          "type": "double precision",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "longitude",
+          "type": "double precision",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "destinationId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "aiSummary",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "bestMonths",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "closedDays",
+          "type": "jsonb",
+          "nullable": true,
+          "default": "'[]'::jsonb"
+        },
+        {
+          "name": "closingTime",
+          "type": "character varying",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "difficultyLevel",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": "'easy'::\"DifficultyLevel\""
+        },
+        {
+          "name": "entryFee",
+          "type": "integer",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "galleryUrls",
+          "type": "jsonb",
+          "nullable": true,
+          "default": "'[]'::jsonb"
+        },
+        {
+          "name": "localTransportInfo",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "moneySavingTip",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "openingTime",
+          "type": "character varying",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "priorityScore",
+          "type": "integer",
+          "nullable": false,
+          "default": "5"
+        },
+        {
+          "name": "recommendedVisitSlot",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": "'anytime'::\"VisitSlot\""
+        },
+        {
+          "name": "scamWarning",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "slug",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "suitableFor",
+          "type": "jsonb",
+          "nullable": true,
+          "default": "'[]'::jsonb"
+        },
+        {
+          "name": "tags",
+          "type": "jsonb",
+          "nullable": true,
+          "default": "'[]'::jsonb"
+        },
+        {
+          "name": "thumbnailUrl",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "travelTip",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "type",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": "'park'::\"SpotType\""
+        },
+        {
+          "name": "visitDurationMinutes",
+          "type": "integer",
+          "nullable": false,
+          "default": "60"
+        },
+        {
+          "name": "walkingRequiredMinutes",
+          "type": "integer",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "zoneId",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "destinationId",
+          "referencedTable": "destinations",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "zoneId",
+          "referencedTable": "zones",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "travel_spots_pkey",
+          "definition": "CREATE UNIQUE INDEX travel_spots_pkey ON public.travel_spots USING btree (id)"
+        },
+        {
+          "name": "travel_spots_slug_key",
+          "definition": "CREATE UNIQUE INDEX travel_spots_slug_key ON public.travel_spots USING btree (slug)"
+        },
+        {
+          "name": "travel_spots_latitude_idx",
+          "definition": "CREATE INDEX travel_spots_latitude_idx ON public.travel_spots USING btree (latitude)"
+        },
+        {
+          "name": "travel_spots_longitude_idx",
+          "definition": "CREATE INDEX travel_spots_longitude_idx ON public.travel_spots USING btree (longitude)"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "25940d61-df21-4e66-a2fa-f6d481779c4f",
+          "name": "Umiam Lake",
+          "description": "A stunning man-made reservoir.",
+          "latitude": 25.6579,
+          "longitude": 91.8975,
+          "destinationId": "5e7e15ab-26e3-4661-8345-da62db09b1a2",
+          "createdAt": "2026-03-17T09:00:48.610Z",
+          "updatedAt": "2026-03-17T09:00:48.610Z",
+          "aiSummary": null,
+          "bestMonths": null,
+          "closedDays": [],
+          "closingTime": null,
+          "difficultyLevel": "easy",
+          "entryFee": 0,
+          "galleryUrls": [],
+          "localTransportInfo": null,
+          "moneySavingTip": null,
+          "openingTime": null,
+          "priorityScore": 5,
+          "recommendedVisitSlot": "anytime",
+          "scamWarning": null,
+          "slug": "umiam-lake",
+          "suitableFor": [],
+          "tags": [],
+          "thumbnailUrl": "https://images.unsplash.com/photo-1596422846543-75c6fc18a594",
+          "travelTip": null,
+          "type": "park",
+          "visitDurationMinutes": 120,
+          "walkingRequiredMinutes": 0,
+          "zoneId": null
+        },
+        {
+          "id": "084ecb27-7e7e-4066-9a29-82f028b889d6",
+          "name": "Ward's Lake",
+          "description": "A beautiful artificial lake.",
+          "latitude": 25.5735,
+          "longitude": 91.8846,
+          "destinationId": "5e7e15ab-26e3-4661-8345-da62db09b1a2",
+          "createdAt": "2026-03-17T09:00:48.619Z",
+          "updatedAt": "2026-03-17T09:00:48.619Z",
+          "aiSummary": null,
+          "bestMonths": null,
+          "closedDays": [],
+          "closingTime": null,
+          "difficultyLevel": "easy",
+          "entryFee": 0,
+          "galleryUrls": [],
+          "localTransportInfo": null,
+          "moneySavingTip": null,
+          "openingTime": null,
+          "priorityScore": 5,
+          "recommendedVisitSlot": "anytime",
+          "scamWarning": null,
+          "slug": "wards-lake",
+          "suitableFor": [],
+          "tags": [],
+          "thumbnailUrl": "https://images.unsplash.com/photo-1596422846543-75c6fc18a594",
+          "travelTip": null,
+          "type": "park",
+          "visitDurationMinutes": 60,
+          "walkingRequiredMinutes": 0,
+          "zoneId": null
+        },
+        {
+          "id": "9a62b55a-00da-4914-851b-17d49ffd6728",
+          "name": "Police Bazaar",
+          "description": "The bustling commercial hub.",
+          "latitude": 25.5744,
+          "longitude": 91.8832,
+          "destinationId": "5e7e15ab-26e3-4661-8345-da62db09b1a2",
+          "createdAt": "2026-03-17T09:00:48.623Z",
+          "updatedAt": "2026-03-17T09:00:48.623Z",
+          "aiSummary": null,
+          "bestMonths": null,
+          "closedDays": [],
+          "closingTime": null,
+          "difficultyLevel": "easy",
+          "entryFee": 0,
+          "galleryUrls": [],
+          "localTransportInfo": null,
+          "moneySavingTip": null,
+          "openingTime": null,
+          "priorityScore": 5,
+          "recommendedVisitSlot": "anytime",
+          "scamWarning": null,
+          "slug": "police-bazaar",
+          "suitableFor": [],
+          "tags": [],
+          "thumbnailUrl": "https://images.unsplash.com/photo-1596422846543-75c6fc18a594",
+          "travelTip": null,
+          "type": "park",
+          "visitDurationMinutes": 90,
+          "walkingRequiredMinutes": 0,
+          "zoneId": null
+        }
+      ]
+    },
+    {
+      "name": "zones",
+      "rowCount": 0,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "destinationId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "destinationId",
+          "referencedTable": "destinations",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "zones_pkey",
+          "definition": "CREATE UNIQUE INDEX zones_pkey ON public.zones USING btree (id)"
+        },
+        {
+          "name": "zones_name_destinationId_key",
+          "definition": "CREATE UNIQUE INDEX \"zones_name_destinationId_key\" ON public.zones USING btree (name, \"destinationId\")"
+        }
+      ],
+      "sampleRecords": []
+    },
+    {
+      "name": "itinerary_spots",
+      "rowCount": 10,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "slotId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "spotId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "visitOrder",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "travelMinutesFromPrevious",
+          "type": "integer",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "routeId",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "routeId",
+          "referencedTable": "travel_routes",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "slotId",
+          "referencedTable": "itinerary_slots",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "spotId",
+          "referencedTable": "travel_spots",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "itinerary_spots_pkey",
+          "definition": "CREATE UNIQUE INDEX itinerary_spots_pkey ON public.itinerary_spots USING btree (id)"
+        },
+        {
+          "name": "itinerary_spots_slotId_idx",
+          "definition": "CREATE INDEX \"itinerary_spots_slotId_idx\" ON public.itinerary_spots USING btree (\"slotId\")"
+        },
+        {
+          "name": "itinerary_spots_spotId_idx",
+          "definition": "CREATE INDEX \"itinerary_spots_spotId_idx\" ON public.itinerary_spots USING btree (\"spotId\")"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "89fe4428-14cc-4335-8127-9af5a04f5a8a",
+          "slotId": "255c37ba-21a3-4db1-80d6-29346fc61aaa",
+          "spotId": "084ecb27-7e7e-4066-9a29-82f028b889d6",
+          "visitOrder": 1,
+          "travelMinutesFromPrevious": 0,
+          "createdAt": "2026-03-17T10:38:00.941Z",
+          "updatedAt": "2026-03-17T10:38:00.941Z",
+          "routeId": null
+        },
+        {
+          "id": "ae80bf80-c8f3-4874-b120-6af5fc793acb",
+          "slotId": "27bd10df-9b58-4edf-9770-f8feb15325c3",
+          "spotId": "9a62b55a-00da-4914-851b-17d49ffd6728",
+          "visitOrder": 1,
+          "travelMinutesFromPrevious": 0,
+          "createdAt": "2026-03-17T10:38:00.943Z",
+          "updatedAt": "2026-03-17T10:38:00.943Z",
+          "routeId": null
+        },
+        {
+          "id": "050df3ba-e00c-4211-9ae9-b6a0229c541e",
+          "slotId": "a963a1f7-bf62-461f-a3de-514d814f56fc",
+          "spotId": "25940d61-df21-4e66-a2fa-f6d481779c4f",
+          "visitOrder": 1,
+          "travelMinutesFromPrevious": 0,
+          "createdAt": "2026-03-17T10:38:00.948Z",
+          "updatedAt": "2026-03-17T10:38:00.948Z",
+          "routeId": null
+        }
+      ]
+    },
+    {
+      "name": "trip_destinations",
+      "rowCount": 1,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "tripId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "destinationId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "orderIndex",
+          "type": "integer",
+          "nullable": false,
+          "default": "0"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "tripId",
+          "referencedTable": "trips",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "destinationId",
+          "referencedTable": "destinations",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "trip_destinations_pkey",
+          "definition": "CREATE UNIQUE INDEX trip_destinations_pkey ON public.trip_destinations USING btree (id)"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "9f2c2216-cff6-41c9-882d-62295997ec2e",
+          "tripId": "ec7bbc40-d888-47aa-8291-89cf4a409921",
+          "destinationId": "5e7e15ab-26e3-4661-8345-da62db09b1a2",
+          "orderIndex": 0
+        }
+      ]
+    },
+    {
+      "name": "itinerary_days",
+      "rowCount": 5,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "tripId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "dayNumber",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "date",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "destinationId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "tripId",
+          "referencedTable": "trips",
+          "referencedColumn": "id"
+        },
+        {
+          "column": "destinationId",
+          "referencedTable": "destinations",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "itinerary_days_pkey",
+          "definition": "CREATE UNIQUE INDEX itinerary_days_pkey ON public.itinerary_days USING btree (id)"
+        },
+        {
+          "name": "itinerary_days_tripId_idx",
+          "definition": "CREATE INDEX \"itinerary_days_tripId_idx\" ON public.itinerary_days USING btree (\"tripId\")"
+        },
+        {
+          "name": "itinerary_days_tripId_dayNumber_key",
+          "definition": "CREATE UNIQUE INDEX \"itinerary_days_tripId_dayNumber_key\" ON public.itinerary_days USING btree (\"tripId\", \"dayNumber\")"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "3174ee45-a14a-4207-8ef0-f1386c95a359",
+          "tripId": "aebaf411-bdf3-4ae7-b783-ae3b1b935a0b",
+          "dayNumber": 1,
+          "date": "2026-03-17T09:00:48.633Z",
+          "destinationId": "5e7e15ab-26e3-4661-8345-da62db09b1a2",
+          "createdAt": "2026-03-17T09:00:48.660Z",
+          "updatedAt": "2026-03-17T09:00:48.660Z"
+        },
+        {
+          "id": "b168b5f1-19ed-429d-b9b5-a490fe14f749",
+          "tripId": "ec7bbc40-d888-47aa-8291-89cf4a409921",
+          "dayNumber": 1,
+          "date": "2026-03-20T00:00:00.000Z",
+          "destinationId": "5e7e15ab-26e3-4661-8345-da62db09b1a2",
+          "createdAt": "2026-03-17T10:38:00.930Z",
+          "updatedAt": "2026-03-17T10:38:00.930Z"
+        },
+        {
+          "id": "e4bed9d4-cf3d-4126-80cb-3ebb7d36157a",
+          "tripId": "ec7bbc40-d888-47aa-8291-89cf4a409921",
+          "dayNumber": 2,
+          "date": "2026-03-21T00:00:00.000Z",
+          "destinationId": "5e7e15ab-26e3-4661-8345-da62db09b1a2",
+          "createdAt": "2026-03-17T10:38:00.944Z",
+          "updatedAt": "2026-03-17T10:38:00.944Z"
+        }
+      ]
+    },
+    {
+      "name": "itinerary_slots",
+      "rowCount": 12,
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "dayId",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "slotType",
+          "type": "USER-DEFINED",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "startTime",
+          "type": "character varying",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "endTime",
+          "type": "character varying",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "createdAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": "CURRENT_TIMESTAMP"
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp without time zone",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "column": "dayId",
+          "referencedTable": "itinerary_days",
+          "referencedColumn": "id"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "itinerary_slots_pkey",
+          "definition": "CREATE UNIQUE INDEX itinerary_slots_pkey ON public.itinerary_slots USING btree (id)"
+        },
+        {
+          "name": "itinerary_slots_dayId_idx",
+          "definition": "CREATE INDEX \"itinerary_slots_dayId_idx\" ON public.itinerary_slots USING btree (\"dayId\")"
+        }
+      ],
+      "sampleRecords": [
+        {
+          "id": "21ef7f86-4f38-4dcf-9d75-ce65395d6f73",
+          "dayId": "b168b5f1-19ed-429d-b9b5-a490fe14f749",
+          "slotType": "MORNING",
+          "startTime": "09:00",
+          "endTime": "12:00",
+          "createdAt": "2026-03-17T10:38:00.932Z",
+          "updatedAt": "2026-03-17T10:38:00.932Z"
+        },
+        {
+          "id": "255c37ba-21a3-4db1-80d6-29346fc61aaa",
+          "dayId": "b168b5f1-19ed-429d-b9b5-a490fe14f749",
+          "slotType": "AFTERNOON",
+          "startTime": "14:00",
+          "endTime": "17:00",
+          "createdAt": "2026-03-17T10:38:00.940Z",
+          "updatedAt": "2026-03-17T10:38:00.940Z"
+        },
+        {
+          "id": "27bd10df-9b58-4edf-9770-f8feb15325c3",
+          "dayId": "b168b5f1-19ed-429d-b9b5-a490fe14f749",
+          "slotType": "EVENING",
+          "startTime": "19:00",
+          "endTime": "21:00",
+          "createdAt": "2026-03-17T10:38:00.942Z",
+          "updatedAt": "2026-03-17T10:38:00.942Z"
+        }
+      ]
+    }
+  ],
+  "relationships": {
+    "slots": [
+      "itinerary_days (day_id)"
+    ],
+    "blocks": [
+      "slots (slot_id)",
+      "travel_spots (spot_id)",
+      "travel_spots (from_spot_id)",
+      "travel_spots (to_spot_id)"
+    ],
+    "travel_routes": [
+      "travel_spots (fromSpotId)",
+      "travel_spots (toSpotId)"
+    ],
+    "trip_days": [
+      "trips (tripId)"
+    ],
+    "itinerary_items": [
+      "trip_days (tripDayId)",
+      "travel_spots (travelSpotId)",
+      "activities (activityId)"
+    ],
+    "activities": [
+      "travel_spots (spot_id)"
+    ],
+    "bill_items": [
+      "bills (billId)"
+    ],
+    "bills": [
+      "bookings (bookingId)"
+    ],
+    "destinations": [
+      "states (stateId)"
+    ],
+    "states": [],
+    "trips": [
+      "users (userId)",
+      "destinations (destinationId)",
+      "states (stateId)"
+    ],
+    "booking_status_log": [
+      "bookings (bookingId)"
+    ],
+    "bookings": [
+      "users (userId)",
+      "trips (tripId)",
+      "activities (activityId)"
+    ],
+    "users": [],
+    "travel_spots": [
+      "destinations (destinationId)",
+      "zones (zoneId)"
+    ],
+    "zones": [
+      "destinations (destinationId)"
+    ],
+    "itinerary_spots": [
+      "travel_routes (routeId)",
+      "itinerary_slots (slotId)",
+      "travel_spots (spotId)"
+    ],
+    "trip_destinations": [
+      "trips (tripId)",
+      "destinations (destinationId)"
+    ],
+    "itinerary_days": [
+      "trips (tripId)",
+      "destinations (destinationId)"
+    ],
+    "itinerary_slots": [
+      "itinerary_days (dayId)"
+    ]
+  }
+}

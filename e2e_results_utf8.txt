@@ -1,0 +1,42 @@
+﻿
+[1m========================================[0m
+[1m  Travenic E2E API Test Suite[0m
+[1m========================================[0m
+
+[1m[ 0 ] Health Check[0m
+  [32mΓ£ö[0m Health endpoint responds
+
+[1m[ 1 ] Login[0m
+  [32mΓ£ö[0m POST /auth/login returns 200
+  [32mΓ£ö[0m Auth token received
+
+[1m[ Test 1 ] Create Trip (Single Destination)[0m
+  [31mΓ£ÿ[0m GET /destinations/states returns 200 (status: 404)
+  [36mΓä╣[0m States available: N/A
+
+[1m[ Test 2 ] Create Trip (Multiple Destinations)[0m
+
+[1m[ Test 3 ] Get Day Timeline (Itinerary)[0m
+  [36mΓä╣[0m Skipping - no tripId available
+
+[1m[ Test 5 ] Spot Detail Page[0m
+  [36mΓä╣[0m Skipping - no spot slug available
+
+[1m[ Test 6 ] Nearby Suggestions[0m
+  [36mΓä╣[0m Skipping - no spot slug available
+
+[1m[ Test 7 ] Smart Day Rebuild[0m
+  [36mΓä╣[0m Skipping - no tripId available
+
+[1m[ Test 8 ] Route Preview (Polyline)[0m
+  [36mΓä╣[0m Skipping - no tripId available
+
+[1m[ Bonus ] Weather API[0m
+  [31mΓ£ÿ[0m GET /travel/weather returns 200 (status: 404)
+  [31mΓ£ÿ[0m Weather has temperature (temp: undefined)
+  [36mΓä╣[0m Weather: undefined┬░C, undefined
+
+[1m========================================[0m
+[1m  E2E Test Suite Complete[0m
+[1m========================================[0m
+
