@@ -7,8 +7,6 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// ==================== LOCATION MODELS ====================
-
 model State {
   id           String        @id @default(uuid())
   name         String        @unique
@@ -25,45 +23,41 @@ model State {
 }
 
 model Destination {
-  id            String            @id @default(uuid())
-  name          String
-  slug          String            @unique
-  type          DestinationType   @default(city)
-  avgDays       Int               @default(2)
-  priorityScore Int               @default(5)
-  description   String?
-  heroImage     String?           @map("imageUrl")
-  stateId       String
-  state         State             @relation(fields: [stateId], references: [id], onDelete: Cascade)
-  createdAt     DateTime          @default(now())
-  updatedAt     DateTime          @updatedAt
-  zones         Zone[]
-  travelSpots   TravelSpot[]
-  trips         Trip[]            @relation("PrimaryDestination")
-  tripLinks     TripDestination[]
-  itineraryDays ItineraryDay[]
-  circuitStops            CircuitStop[]
-  recommendedStayDuration RecommendedStayDuration?
+  id               String             @id @default(uuid())
+  name             String
+  slug             String             @unique
+  type             DestinationType    @default(city)
+  avgDays          Int                @default(2)
+  priorityScore    Int                @default(5)
+  description      String?
+  heroImage        String?            @map("imageUrl")
+  budgetInfo       String?
+  checklistInfo    String?
+  hubInfo          String?
+  stateId          String
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  ExclusiveListing ExclusiveListing[]
+  circuitStops     CircuitStop[]
+  state            State              @relation(fields: [stateId], references: [id], onDelete: Cascade)
+  itineraryDays    ItineraryDay[]
+  travelSpots      TravelSpot[]
+  tripLinks        TripDestination[]
+  trips            Trip[]             @relation("PrimaryDestination")
+  zones            Zone[]
 
   @@unique([name, stateId])
   @@map("destinations")
-}
-
-enum DestinationType {
-  city
-  region
-  island
-  district
 }
 
 model Zone {
   id            String       @id @default(uuid())
   name          String
   destinationId String
-  destination   Destination  @relation(fields: [destinationId], references: [id], onDelete: Cascade)
-  travelSpots   TravelSpot[]
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
+  travelSpots   TravelSpot[]
+  destination   Destination  @relation(fields: [destinationId], references: [id], onDelete: Cascade)
 
   @@unique([name, destinationId])
   @@map("zones")
@@ -81,8 +75,8 @@ model TravelSpot {
   recommendedVisitSlot   VisitSlot       @default(anytime)
   difficultyLevel        DifficultyLevel @default(easy)
   priorityScore          Int             @default(5)
-  openingTime            String?         @db.VarChar(5) // HH:mm
-  closingTime            String?         @db.VarChar(5) // HH:mm
+  openingTime            String?         @db.VarChar(5)
+  closingTime            String?         @db.VarChar(5)
   closedDays             Json?           @default("[]")
   bestMonths             String?
   walkingRequiredMinutes Int             @default(0)
@@ -96,29 +90,905 @@ model TravelSpot {
   imageUrl               String?         @map("thumbnailUrl")
   galleryUrls            Json?           @default("[]")
   aiSummary              String?
+  reviewScore            Float           @default(4.5)
+  reviewCount            Int             @default(0)
   physicalEffort         Int             @default(5)
   mentalEffort           Int             @default(5)
   popularity             Float           @default(5.0)
-  reviewScore            Float           @default(4.5)
   uniqueness             Float           @default(5.0)
   destinationId          String
-  destination            Destination     @relation(fields: [destinationId], references: [id], onDelete: Cascade)
   zoneId                 String?
-  zone                   Zone?           @relation(fields: [zoneId], references: [id])
   createdAt              DateTime        @default(now())
   updatedAt              DateTime        @updatedAt
   activities             Activity[]
-  routesFrom             TravelRoute[]   @relation("FromSpot")
-  routesTo               TravelRoute[]   @relation("ToSpot")
+  travelFromBlocks       Block[]         @relation("FromSpotBlocks")
+  blocks                 Block[]         @relation("SpotBlocks")
+  travelToBlocks         Block[]         @relation("ToSpotBlocks")
   itineraryItems         ItineraryItem[]
   itinerarySpots         ItinerarySpot[]
-  blocks                 Block[]         @relation("SpotBlocks")
-  travelFromBlocks       Block[]         @relation("FromSpotBlocks")
-  travelToBlocks         Block[]         @relation("ToSpotBlocks")
+  routesFrom             TravelRoute[]   @relation("FromSpot")
+  routesTo               TravelRoute[]   @relation("ToSpot")
+  spotReviews            SpotReview[]
+  destination            Destination     @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+  zone                   Zone?           @relation(fields: [zoneId], references: [id])
 
   @@index([latitude])
   @@index([longitude])
   @@map("travel_spots")
+}
+
+model Activity {
+  id              String          @id @default(uuid())
+  name            String          @map("title")
+  description     String?
+  price           Float           @map("pricePerPerson")
+  isBookable      Boolean         @default(true)
+  durationMinutes Int             @default(60)
+  difficulty      String          @default("Moderate") @db.VarChar(20)
+  imageUrl        String?
+  vendorRequired  Boolean         @default(false)
+  travelSpotId    String          @map("spot_id")
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  travelSpot      TravelSpot      @relation(fields: [travelSpotId], references: [id], onDelete: Cascade)
+  bookings        Booking[]
+  cartItems       CartItem[]
+  itineraryItems  ItineraryItem[]
+
+  @@map("activities")
+}
+
+model TravelRoute {
+  id                String          @id @default(uuid())
+  fromSpotId        String
+  toSpotId          String
+  distanceKm        Float
+  travelTimeMinutes Int
+  geometry          String?
+  travelMode        String          @default("car") @db.VarChar(20)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  itinerarySpots    ItinerarySpot[]
+  fromSpot          TravelSpot      @relation("FromSpot", fields: [fromSpotId], references: [id], onDelete: Cascade)
+  toSpot            TravelSpot      @relation("ToSpot", fields: [toSpotId], references: [id], onDelete: Cascade)
+
+  @@unique([fromSpotId, toSpotId, travelMode])
+  @@map("travel_routes")
+}
+
+model User {
+  id                  String               @id @default(uuid())
+  fullName            String
+  email               String               @unique
+  passwordHash        String
+  phone               String?              @db.VarChar(20)
+  age                 Int?
+  city                String?
+  country             String?
+  isProfileComplete   Boolean              @default(false)
+  avatarUrl           String?
+  role                UserRole             @default(TRAVELER)
+  plan                UserPlan             @default(FREE)
+  extraItinerarySlots Int                  @default(0)
+  googleId            String?              @unique
+  isGoogleUser        Boolean              @default(false)
+  aiGenerationsCount  Int                  @default(0)
+  isVerified          Boolean              @default(false)
+  referralCode        String?              @unique
+  referredBy          String?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+  dna                    Json?                @default("{}")
+  locationConsentGranted Boolean              @default(false)
+  locationConsentAt      DateTime?
+  locationConsentVersion String?              @db.VarChar(20)
+  locationRevokedAt      DateTime?
+  TravelerDNAProfile     TravelerDNAProfile[]
+  bookings               Booking[]
+  cartItems              CartItem[]
+  expenses               Expense[]
+  payments               Payment[]
+  spotVisits             SpotVisit[]
+  tripMemberships        TripMember[]
+  tripNotes              TripNote[]
+  trips                  Trip[]
+  tripPasses             TripPass[]
+  notifications          Notification[]
+  spotReviews            SpotReview[]
+  liveLocations          TripLiveLocation[]
+  analyticsEvents        AnalyticsEvent[]
+
+  @@map("users")
+}
+
+model Payment {
+  id                String        @id @default(uuid())
+  amount            Float
+  currency          String        @default("INR")
+  razorpayOrderId   String        @unique
+  razorpayPaymentId String?       @unique
+  razorpaySignature String?
+  status            PaymentStatus @default(PENDING)
+  type              PaymentType
+  userId            String
+  tripId            String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  user              User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tripPass          TripPass?
+
+  @@map("payments")
+}
+
+model TripPass {
+  id         String         @id @default(uuid())
+  userId     String
+  tripId     String?        @unique
+  paymentId  String         @unique
+  amount     Float          @default(499)
+  status     TripPassStatus @default(UNATTACHED)
+  createdAt  DateTime       @default(now())
+  attachedAt DateTime?
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trip       Trip?          @relation(fields: [tripId], references: [id])
+  payment    Payment        @relation(fields: [paymentId], references: [id])
+
+  @@index([userId])
+  @@map("trip_passes")
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  tripId    String?
+  type      NotificationType
+  title     String
+  body      String
+  data      Json             @default("{}")
+  dedupeKey String?
+  emailSent Boolean          @default(false)
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+model Trip {
+  id               String            @id @default(uuid())
+  title            String
+  startDate        DateTime
+  endDate          DateTime
+  travelerCount    Int               @default(1)
+  totalBudget      Float?
+  travelStyle      String?           @default("Balanced")
+  travelType       String?           @default("Adventure")
+  status           TripStatus        @default(DRAFT)
+  recap            Json?
+  aiBudgetEstimate Json?
+  isTemplate       Boolean           @default(false)
+  clonedFromId     String?
+  startingCity     String?
+  userId           String
+  stateId          String?
+  destinationId    String
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  bookings         Booking[]
+  cartItems        CartItem[]
+  expenses         Expense[]
+  externalBookings ExternalBooking[]
+  itineraryDays    ItineraryDay[]
+  tripDays         TripDay[]
+  destinations     TripDestination[]
+  endDetails       TripEndDetails?
+  members          TripMember[]
+  startDetails     TripStartDetails?
+  transportDetails TripTransport?
+  tripPass         TripPass?
+  liveLocation     TripLiveLocation?
+  destination      Destination       @relation("PrimaryDestination", fields: [destinationId], references: [id])
+  state            State?            @relation(fields: [stateId], references: [id])
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("trips")
+}
+
+model TripMember {
+  id       String   @id @default(uuid())
+  tripId   String
+  userId   String
+  role     TripRole @default(EDITOR)
+  joinedAt DateTime @default(now())
+  trip     Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tripId, userId])
+  @@map("trip_members")
+}
+
+model TripLiveLocation {
+  id         String   @id @default(uuid())
+  tripId     String   @unique
+  userId     String
+  latitude   Float
+  longitude  Float
+  accuracy   Float?
+  capturedAt DateTime
+  updatedAt  DateTime @updatedAt
+  trip       Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("trip_live_locations")
+}
+
+model AnalyticsEvent {
+  id        String   @id @default(uuid())
+  userId    String?
+  tripId    String?
+  eventType String   @db.VarChar(60)
+  metadata  Json     @default("{}")
+  createdAt DateTime @default(now())
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([eventType, createdAt])
+  @@index([userId, createdAt])
+  @@map("analytics_events")
+}
+
+model VehicleModel {
+  id          String             @id @default(uuid())
+  name        String
+  type        String
+  imageUrl    String?
+  description String?
+  createdAt   DateTime           @default(now()) @map("created_at")
+  updatedAt   DateTime           @updatedAt @map("updated_at")
+  listings    TransportListing[]
+
+  @@map("vehicle_models")
+}
+
+model TransportProvider {
+  id        String             @id @default(uuid())
+  name      String
+  phone     String?
+  rating    Float              @default(0.0)
+  city      String?
+  createdAt DateTime           @default(now()) @map("created_at")
+  updatedAt DateTime           @updatedAt @map("updated_at")
+  listings  TransportListing[]
+
+  @@map("transport_providers")
+}
+
+model TransportListing {
+  id             String            @id @default(uuid())
+  vehicleModelId String            @map("vehicle_model_id")
+  providerId     String            @map("provider_id")
+  pricePerDay    Float             @map("price_per_day")
+  status         String            @default("AVAILABLE")
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
+  provider       TransportProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  vehicleModel        VehicleModel      @relation(fields: [vehicleModelId], references: [id], onDelete: Cascade)
+  bookings            TripTransport[]
+  marketplaceBookings Booking[]
+  cartItems           CartItem[]
+
+  @@map("transport_listings")
+}
+
+model TripTransport {
+  id                  String            @id @default(uuid())
+  tripId              String            @unique @map("trip_id")
+  listingId           String?           @map("listing_id")
+  rentalType          String?           @map("rental_type")
+  rentalProvider      String?           @map("rental_provider")
+  rentalDetails       String?           @map("rental_details")
+  cabProvider         String?           @map("cab_provider")
+  cabDetails          String?           @map("cab_details")
+  estimatedCost       Float?            @map("estimated_cost")
+  is_paid             Boolean           @default(false)
+  payment_status      PaymentStatus     @default(PENDING)
+  razorpay_order_id   String?           @unique
+  razorpay_payment_id String?           @unique
+  createdAt           DateTime          @default(now()) @map("created_at")
+  updatedAt           DateTime          @updatedAt @map("updated_at")
+  listing             TransportListing? @relation(fields: [listingId], references: [id])
+  trip                Trip              @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@map("trip_transports")
+}
+
+model TripStartDetails {
+  id            String     @id @default(uuid())
+  tripId        String     @unique @map("trip_id")
+  mode          TravelMode @default(car)
+  fromLocation  String     @map("from_location")
+  toLocation    String     @map("to_location")
+  arrivalTime   DateTime   @map("arrival_time")
+  departureTime DateTime?  @map("departure_time")
+  notes         String?
+  createdAt     DateTime   @default(now()) @map("created_at")
+  updatedAt     DateTime   @updatedAt @map("updated_at")
+  trip          Trip       @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@index([tripId])
+  @@map("trip_start_details")
+}
+
+model TripEndDetails {
+  id            String     @id @default(uuid())
+  tripId        String     @unique @map("trip_id")
+  mode          TravelMode @default(car)
+  fromLocation  String     @map("from_location")
+  toLocation    String     @map("to_location")
+  departureTime DateTime   @map("departure_time")
+  arrivalTime   DateTime?  @map("arrival_time")
+  notes         String?
+  createdAt     DateTime   @default(now()) @map("created_at")
+  updatedAt     DateTime   @updatedAt @map("updated_at")
+  trip          Trip       @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@index([tripId])
+  @@map("trip_end_details")
+}
+
+model TripDestination {
+  id            String      @id @default(uuid())
+  tripId        String
+  destinationId String
+  orderIndex    Int         @default(0)
+  destination   Destination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+  trip          Trip        @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@map("trip_destinations")
+}
+
+model TripDay {
+  id             String          @id @default(uuid())
+  dayNumber      Int
+  date           DateTime
+  tripId         String
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  itineraryItems ItineraryItem[]
+  trip           Trip            @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@unique([tripId, dayNumber])
+  @@map("trip_days")
+}
+
+model ItineraryItem {
+  id           String      @id @default(uuid())
+  orderIndex   Int
+  startTime    String?     @db.VarChar(5)
+  endTime      String?     @db.VarChar(5)
+  notes        String?
+  tripDayId    String
+  travelSpotId String?
+  activityId   String?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  activity     Activity?   @relation(fields: [activityId], references: [id])
+  travelSpot   TravelSpot? @relation(fields: [travelSpotId], references: [id])
+  tripDay      TripDay     @relation(fields: [tripDayId], references: [id], onDelete: Cascade)
+
+  @@map("itinerary_items")
+}
+
+model Booking {
+  id                 String             @id @default(uuid())
+  bookingRef         String             @unique @default(uuid())
+  type               BookingType        @default(ACTIVITY)
+  numberOfPersons    Int
+  totalAmount        Float
+  razorpayOrderId    String?
+  razorpayPaymentId  String?
+  scheduledDate      DateTime?
+  transportDetails   String?            @db.Text
+  status             BookingStatus      @default(PENDING)
+  userId             String
+  tripId             String?
+  activityId         String?
+  transportListingId String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  bill               Bill?
+  statusLogs         BookingStatusLog[]
+  activity           Activity?          @relation(fields: [activityId], references: [id])
+  transportListing   TransportListing?  @relation(fields: [transportListingId], references: [id])
+  trip               Trip?              @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  user               User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("bookings")
+}
+
+model CartItem {
+  id                 String            @id @default(uuid())
+  userId             String
+  tripId             String?
+  type               BookingType       @default(ACTIVITY)
+  activityId         String?
+  transportListingId String?
+  numberOfPersons    Int               @default(1)
+  scheduledDate      DateTime?
+  transportDetails   String?           @db.Text
+  price              Float
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  user               User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trip               Trip?             @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  activity           Activity?         @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  transportListing   TransportListing? @relation(fields: [transportListingId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tripId])
+  @@map("cart_items")
+}
+
+model BookingStatusLog {
+  id         String         @id @default(uuid())
+  fromStatus BookingStatus?
+  toStatus   BookingStatus
+  note       String?
+  bookingId  String
+  createdAt  DateTime       @default(now())
+  booking    Booking        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@map("booking_status_log")
+}
+
+model Bill {
+  id          String     @id @default(uuid())
+  billNumber  String     @unique
+  subtotal    Int
+  platformFee Int
+  taxAmount   Int        @default(0)
+  grandTotal  Int
+  bookingId   String     @unique
+  isPaid      Boolean    @default(false)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  billItems   BillItem[]
+  booking     Booking    @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@map("bills")
+}
+
+model BillItem {
+  id          String @id @default(uuid())
+  description String
+  quantity    Int
+  unitPrice   Int
+  totalPrice  Int
+  billId      String
+  bill        Bill   @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  @@map("bill_items")
+}
+
+model ItineraryDay {
+  id            String          @id @default(uuid())
+  tripId        String
+  dayNumber     Int
+  date          DateTime
+  destinationId String
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  destination   Destination     @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+  trip          Trip            @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  slots         ItinerarySlot[]
+  newSlots      Slot[]
+
+  @@unique([tripId, dayNumber])
+  @@index([tripId])
+  @@map("itinerary_days")
+}
+
+model ItinerarySlot {
+  id        String          @id @default(uuid())
+  dayId     String
+  slotType  SlotType
+  startTime String?         @db.VarChar(5)
+  endTime   String?         @db.VarChar(5)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  day       ItineraryDay    @relation(fields: [dayId], references: [id], onDelete: Cascade)
+  spots     ItinerarySpot[]
+
+  @@index([dayId])
+  @@map("itinerary_slots")
+}
+
+model ItinerarySpot {
+  id                        String        @id @default(uuid())
+  slotId                    String
+  spotId                    String
+  visitOrder                Int
+  travelMinutesFromPrevious Int           @default(0)
+  routeId                   String?
+  createdAt                 DateTime      @default(now())
+  updatedAt                 DateTime      @updatedAt
+  route                     TravelRoute?  @relation(fields: [routeId], references: [id])
+  slot                      ItinerarySlot @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  spot                      TravelSpot    @relation(fields: [spotId], references: [id], onDelete: Cascade)
+
+  @@index([slotId])
+  @@index([spotId])
+  @@map("itinerary_spots")
+}
+
+model Slot {
+  id        String       @id @default(uuid())
+  dayId     String       @map("day_id")
+  slotType  SlotType     @map("slot_type")
+  startTime String?      @map("start_time") @db.VarChar(5)
+  endTime   String?      @map("end_time") @db.VarChar(5)
+  position  Int          @default(0)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  blocks    Block[]
+  day       ItineraryDay @relation(fields: [dayId], references: [id], onDelete: Cascade)
+
+  @@index([dayId])
+  @@map("slots")
+}
+
+model Block {
+  id                String      @id @default(uuid())
+  slotId            String      @map("slot_id")
+  blockType         BlockType   @map("block_type")
+  spotId            String?     @map("spot_id")
+  title             String
+  description       String?
+  startTime         String?     @map("start_time") @db.VarChar(5)
+  endTime           String?     @map("end_time") @db.VarChar(5)
+  duration          Int         @default(0)
+  orderIndex        Int         @map("order_index")
+  metadata          Json?       @default("{}")
+  fromSpotId        String?     @map("from_spot_id")
+  toSpotId          String?     @map("to_spot_id")
+  distanceKm        Float?      @map("distance_km")
+  travelTimeMinutes Int?        @map("travel_time_minutes")
+  travelType        TravelType? @map("travel_type")
+  whatsappNotified  Boolean     @default(false)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  fromSpot          TravelSpot? @relation("FromSpotBlocks", fields: [fromSpotId], references: [id])
+  slot              Slot        @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  spot              TravelSpot? @relation("SpotBlocks", fields: [spotId], references: [id])
+  toSpot            TravelSpot? @relation("ToSpotBlocks", fields: [toSpotId], references: [id])
+
+  @@index([slotId])
+  @@index([spotId])
+  @@map("blocks")
+}
+
+model AIGenerationLog {
+  id           String   @id @default(uuid())
+  userId       String
+  model        String   @db.VarChar(50)
+  promptTokens Int      @default(0)
+  outputTokens Int      @default(0)
+  latencyMs    Int      @default(0)
+  success      Boolean  @default(true)
+  errorMessage String?
+  parameters   Json     @default("{}")
+  cacheHit     Boolean  @default(false)
+  fallbackUsed String?  @db.VarChar(50)
+  createdAt    DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("ai_generation_logs")
+}
+
+model SpotVisit {
+  id        String   @id @default(uuid())
+  userId    String
+  spotId    String
+  tripId    String?
+  tripDayId String?
+  visitedAt DateTime @default(now())
+  rating    Int?
+  notes     String?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, spotId, tripId])
+  @@index([userId])
+  @@index([tripId])
+  @@map("spot_visits")
+}
+
+model TripChecklist {
+  id        String   @id @default(uuid())
+  tripId    String
+  item      String
+  isChecked Boolean  @default(false)
+  category  String   @default("general") @db.VarChar(30)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tripId])
+  @@map("trip_checklists")
+}
+
+model Expense {
+  id         String   @id @default(uuid())
+  title      String
+  amount     Float
+  currency   String   @default("INR")
+  category   String   @default("Other")
+  merchant   String?
+  date       DateTime @default(now())
+  receiptUrl String?
+  splitAmong Json     @default("[]")
+  tripId     String
+  userId     String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  trip       Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tripId])
+  @@index([userId])
+  @@map("expenses")
+}
+
+model SpotReview {
+  id        String     @id @default(uuid())
+  userId    String
+  spotId    String
+  tripId    String?
+  rating    Int
+  text      String?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  spot      TravelSpot @relation(fields: [spotId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, spotId])
+  @@index([spotId])
+  @@map("spot_reviews")
+}
+
+model TripNote {
+  id        String   @id @default(uuid())
+  tripId    String
+  userId    String
+  dayNumber Int?
+  content   String
+  mood      String?  @db.VarChar(10)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tripId])
+  @@index([userId])
+  @@map("trip_notes")
+}
+
+model TripShareToken {
+  id        String   @id @default(uuid())
+  tripId    String
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([token])
+  @@index([tripId])
+  @@map("trip_share_tokens")
+}
+
+model PasswordResetToken {
+  id        String   @id @default(uuid())
+  email     String
+  token     String   @unique
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([token])
+  @@index([email])
+  @@map("password_reset_tokens")
+}
+
+model Circuit {
+  id                  String         @id @default(uuid())
+  circuitName         String         @map("circuit_name")
+  slug                String         @unique
+  description         String?        @db.Text
+  destinationState    String         @map("destination_state")
+  tags                Json?          @default("[]")
+  difficultyLevel     String         @default("moderate") @map("difficulty_level")
+  estimatedBudget     Float?         @map("estimated_budget")
+  recommendedDuration Int            @default(3) @map("recommended_duration")
+  bestSeason          String?        @map("best_season")
+  backpackerScore     Float          @default(5.0) @map("backpacker_score")
+  coverImage          String?        @map("cover_image")
+  status              String         @default("active")
+  isFeatured          Boolean        @default(false) @map("is_featured")
+  isTrending          Boolean        @default(false) @map("is_trending")
+  region              String?
+  stops               CircuitStop[]
+  seasonalInfos       SeasonalInfo[]
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
+
+  @@map("circuits")
+}
+
+model CircuitStop {
+  id                    String      @id @default(uuid())
+  circuitId             String      @map("circuit_id")
+  circuit               Circuit     @relation(fields: [circuitId], references: [id], onDelete: Cascade)
+  stopOrder             Int         @map("stop_order")
+  destinationId         String      @map("destination_id")
+  destination           Destination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+  averageStayTime       String      @default("1 day") @map("average_stay_time")
+  travelTimeToNextStop  Int         @default(0) @map("travel_time_to_next_stop")
+  transportOptions      Json?       @default("[]") @map("transport_options")
+  weatherSensitivity    String?     @map("weather_sensitivity")
+  recommendedActivities Json?       @default("[]") @map("recommended_activities")
+  createdAt             DateTime    @default(now()) @map("created_at")
+  updatedAt             DateTime    @updatedAt @map("updated_at")
+
+  @@unique([circuitId, stopOrder])
+  @@map("circuit_stops")
+}
+
+model SeasonalInfo {
+  id          String   @id @default(uuid())
+  circuitId   String   @map("circuit_id")
+  circuit     Circuit  @relation(fields: [circuitId], references: [id], onDelete: Cascade)
+  season      String
+  status      String   @default("ideal")
+  warningNote String?  @map("warning_note") @db.Text
+  tips        Json?    @default("[]")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("seasonal_infos")
+}
+
+model ExternalBooking {
+  id             String                @id @default(dbgenerated("(gen_random_uuid())::text"))
+  tripId         String
+  userId         String
+  type           ExternalBookingType   @default(OTHER)
+  platform       String?               @db.VarChar(100)
+  title          String
+  confirmationNo String?               @db.VarChar(100)
+  checkIn        DateTime?             @map("check_in")
+  checkOut       DateTime?             @map("check_out")
+  departureTime  DateTime?             @map("departure_time")
+  arrivalTime    DateTime?             @map("arrival_time")
+  fromLocation   String?               @map("from_location")
+  toLocation     String?               @map("to_location")
+  guestName      String?               @map("guest_name")
+  numberOfGuests Int?                  @map("number_of_guests")
+  totalAmount    Float?                @map("total_amount")
+  currency       String?               @default("INR")
+  status         ExternalBookingStatus @default(CONFIRMED)
+  dayNumber      Int?                  @map("day_number")
+  rawText        String?               @map("raw_text")
+  screenshotUrl  String?               @map("screenshot_url")
+  notes          String?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @default(now()) @updatedAt
+  trip           Trip                  @relation(fields: [tripId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_ext_book_trip")
+
+  @@index([tripId], map: "idx_ext_book_trip")
+  @@index([userId], map: "idx_ext_book_user")
+  @@map("external_bookings")
+}
+
+model ExclusiveListing {
+  id               String            @id
+  name             String
+  category         ExclusiveCategory
+  destinationId    String
+  shortDescription String
+  description      String?
+  image            String?
+  gallery          String[]          @default([])
+  address          String?
+  price            String?
+  rating           Float?
+  phone            String?
+  whatsapp         String?
+  website          String?
+  bookingUrl       String?
+  displayOrder     Int               @default(0)
+  isActive         Boolean           @default(true)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime
+  destinations     Destination       @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+}
+
+model TravelerDNAAnswer {
+  id                      String                  @id
+  profileId               String
+  questionId              String
+  answerOptionId          String
+  createdAt               DateTime                @default(now())
+  TravelerDNAAnswerOption TravelerDNAAnswerOption @relation(fields: [answerOptionId], references: [id])
+  TravelerDNAProfile      TravelerDNAProfile      @relation(fields: [profileId], references: [id], onDelete: Cascade)
+}
+
+model TravelerDNAAnswerOption {
+  id                  String              @id
+  questionId          String
+  label               String
+  emoji               String?
+  order               Int
+  signalWeights       Json
+  TravelerDNAAnswer   TravelerDNAAnswer[]
+  TravelerDNAQuestion TravelerDNAQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+}
+
+model TravelerDNAProfile {
+  id                     String                 @id
+  userId                 String
+  primaryArchetype       String
+  secondaryArchetype     String?
+  scores                 Json
+  report                 Json?
+  quizVersionId          String
+  aiModel                String?
+  isCurrent              Boolean                @default(true)
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime
+  TravelerDNAAnswer      TravelerDNAAnswer[]
+  TravelerDNAQuizVersion TravelerDNAQuizVersion @relation(fields: [quizVersionId], references: [id])
+  users                  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model TravelerDNAQuestion {
+  id                      String                    @id
+  quizVersionId           String
+  question                String
+  type                    String                    @default("SCENARIO")
+  order                   Int
+  emoji                   String?
+  isActive                Boolean                   @default(true)
+  TravelerDNAAnswerOption TravelerDNAAnswerOption[]
+  TravelerDNAQuizVersion  TravelerDNAQuizVersion    @relation(fields: [quizVersionId], references: [id], onDelete: Cascade)
+}
+
+model TravelerDNAQuizVersion {
+  id                  String                @id
+  version             Int                   @unique
+  title               String
+  isActive            Boolean               @default(false)
+  createdAt           DateTime              @default(now())
+  TravelerDNAProfile  TravelerDNAProfile[]
+  TravelerDNAQuestion TravelerDNAQuestion[]
+}
+
+model marketplace_exclusives {
+  id          String    @id
+  title       String
+  description String?
+  price       Float
+  discount    Float?
+  validUntil  DateTime?
+  imageUrl    String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime
+}
+
+enum DestinationType {
+  city
+  region
+  island
+  district
 }
 
 enum SpotType {
@@ -147,99 +1017,6 @@ enum DifficultyLevel {
   hard
 }
 
-model Activity {
-  id              String          @id @default(uuid())
-  name            String          @map("title")
-  description     String?
-  price           Float           @map("pricePerPerson")
-  isBookable      Boolean         @default(true)
-  durationMinutes Int             @default(60)
-  difficulty      String          @default("Moderate") @db.VarChar(20)
-  imageUrl        String?
-  vendorRequired  Boolean         @default(false)
-  travelSpotId    String          @map("spot_id")
-  travelSpot      TravelSpot      @relation(fields: [travelSpotId], references: [id], onDelete: Cascade)
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
-  itineraryItems  ItineraryItem[]
-  bookings        Booking[]
-  CartItem        CartItem[]
-
-  @@map("activities")
-}
-
-model TravelRoute {
-  id                String     @id @default(uuid())
-  fromSpotId        String
-  fromSpot          TravelSpot @relation("FromSpot", fields: [fromSpotId], references: [id], onDelete: Cascade)
-  toSpotId          String
-  toSpot            TravelSpot @relation("ToSpot", fields: [toSpotId], references: [id], onDelete: Cascade)
-  distanceKm        Float
-  travelTimeMinutes Int
-  geometry          String?    @db.Text
-  travelMode        String     @default("car") @db.VarChar(20)
-  createdAt         DateTime   @default(now())
-  updatedAt         DateTime   @updatedAt
-
-  itinerarySpots ItinerarySpot[]
-
-  @@unique([fromSpotId, toSpotId, travelMode])
-  @@map("travel_routes")
-}
-
-// ==================== USER MODELS ====================
-
-model User {
-  id                  String       @id @default(uuid())
-  fullName            String
-  email               String       @unique
-  passwordHash        String
-  phone               String?      @db.VarChar(20)
-  avatarUrl           String?
-  role                UserRole     @default(TRAVELER)
-  plan                UserPlan     @default(FREE)
-  extraItinerarySlots Int          @default(0)
-  googleId            String?      @unique
-  isGoogleUser        Boolean      @default(false)
-  aiGenerationsCount  Int          @default(0)
-  isVerified          Boolean      @default(false)
-  referralCode        String?      @unique
-  referredBy          String?
-  createdAt           DateTime     @default(now())
-  updatedAt           DateTime     @updatedAt
-  dna                 Json?        @default("{}")
-  trips               Trip[]
-  bookings            Booking[]
-  spotVisits          SpotVisit[]
-  tripNotes           TripNote[]
-  tripMemberships     TripMember[]
-  expenses            Expense[]
-  payments            Payment[]
-  CartItem            CartItem[]
-
-  @@map("users")
-}
-
-model Payment {
-  id                String        @id @default(uuid())
-  amount            Float
-  currency          String        @default("INR")
-  razorpayOrderId   String        @unique
-  razorpayPaymentId String?       @unique
-  razorpaySignature String?
-  status            PaymentStatus @default(PENDING)
-  type              PaymentType
-  userId            String
-  user              User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  bookingId         String?       @unique
-  booking           Booking?      @relation(fields: [bookingId], references: [id])
-  metadata          Json?
-  createdAt         DateTime      @default(now())
-  updatedAt         DateTime      @updatedAt
-
-  @@map("payments")
-}
-
 enum PaymentStatus {
   PENDING
   SUCCESS
@@ -250,7 +1027,7 @@ enum PaymentType {
   PLAN_UPGRADE
   EXTRA_SLOT
   TRANSPORT_BOOKING
-  BOOKING
+  TRIP_PASS
 }
 
 enum UserRole {
@@ -263,7 +1040,20 @@ enum UserPlan {
   PRO
 }
 
-// ==================== TRIP / ITINERARY MODELS ====================
+enum TripPassStatus {
+  UNATTACHED
+  ATTACHED
+}
+
+enum NotificationType {
+  MORNING_BRIEF
+  BLOCK_REMINDER
+  TRANSIT_ALERT
+  TRIP_START
+  TRIP_END
+  EVENING_WRAP
+  SYSTEM
+}
 
 enum TripRole {
   OWNER
@@ -271,165 +1061,11 @@ enum TripRole {
   VIEWER
 }
 
-model Trip {
-  id               String            @id @default(uuid())
-  title            String
-  startDate        DateTime
-  endDate          DateTime
-  travelerCount    Int               @default(1)
-  totalBudget      Float?
-  travelStyle      String?           @default("Balanced")
-  travelType       String?           @default("Adventure")
-  status           TripStatus        @default(DRAFT)
-  userId           String
-  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  stateId          String?
-  state            State?            @relation(fields: [stateId], references: [id])
-  destinationId    String
-  destination      Destination       @relation("PrimaryDestination", fields: [destinationId], references: [id])
-  destinations     TripDestination[]
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
-  tripDays         TripDay[]
-  itineraryDays    ItineraryDay[]
-  startDetails     TripStartDetails?
-  endDetails       TripEndDetails?
-  bookings         Booking[]
-  members          TripMember[]
-  expenses         Expense[]
-  transportDetails TripTransport?
-  CartItem         CartItem[]
-
-  @@map("trips")
-}
-
-model TripMember {
-  id       String   @id @default(uuid())
-  tripId   String
-  trip     Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  userId   String
-  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  role     TripRole @default(EDITOR)
-  joinedAt DateTime @default(now())
-
-  @@unique([tripId, userId])
-  @@map("trip_members")
-}
-
-model VehicleModel {
-  id          String             @id @default(uuid())
-  name        String
-  type        String // Bike, Car, Scooter
-  imageUrl    String?
-  description String?            @db.Text
-  listings    TransportListing[]
-  createdAt   DateTime           @default(now()) @map("created_at")
-  updatedAt   DateTime           @updatedAt @map("updated_at")
-
-  @@map("vehicle_models")
-}
-
-model TransportProvider {
-  id        String             @id @default(uuid())
-  name      String
-  phone     String?
-  rating    Float              @default(0.0)
-  city      String?
-  listings  TransportListing[]
-  createdAt DateTime           @default(now()) @map("created_at")
-  updatedAt DateTime           @updatedAt @map("updated_at")
-
-  @@map("transport_providers")
-}
-
-model TransportListing {
-  id             String            @id @default(uuid())
-  vehicleModelId String            @map("vehicle_model_id")
-  vehicleModel   VehicleModel      @relation(fields: [vehicleModelId], references: [id], onDelete: Cascade)
-  providerId     String            @map("provider_id")
-  provider       TransportProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  pricePerDay    Float             @map("price_per_day")
-  status         String            @default("AVAILABLE")
-  bookings       TripTransport[]
-  createdAt      DateTime          @default(now()) @map("created_at")
-  updatedAt      DateTime          @updatedAt @map("updated_at")
-  CartItem       CartItem[]
-
-  @@map("transport_listings")
-}
-
-model TripTransport {
-  id             String            @id @default(uuid())
-  tripId         String            @unique @map("trip_id")
-  trip           Trip              @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  listingId      String?           @map("listing_id")
-  listing        TransportListing? @relation(fields: [listingId], references: [id])
-  rentalType     String?           @map("rental_type") // Bike, Car, etc.
-  rentalProvider String?           @map("rental_provider") // Company name
-  rentalDetails  String?           @map("rental_details") @db.Text
-  cabProvider    String?           @map("cab_provider") // Ola, Uber, etc.
-  cabDetails     String?           @map("cab_details") @db.Text
-  estimatedCost  Float?            @map("estimated_cost")
-
-  // New: Link to unified booking
-  booking Booking?
-
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
-
-  @@map("trip_transports")
-}
-
-model TripStartDetails {
-  id            String     @id @default(uuid())
-  tripId        String     @unique @map("trip_id")
-  trip          Trip       @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  mode          TravelMode @default(car)
-  fromLocation  String     @map("from_location")
-  toLocation    String     @map("to_location")
-  arrivalTime   DateTime   @map("arrival_time")
-  departureTime DateTime?  @map("departure_time")
-  notes         String?    @db.Text
-  createdAt     DateTime   @default(now()) @map("created_at")
-  updatedAt     DateTime   @updatedAt @map("updated_at")
-
-  @@index([tripId])
-  @@map("trip_start_details")
-}
-
-model TripEndDetails {
-  id            String     @id @default(uuid())
-  tripId        String     @unique @map("trip_id")
-  trip          Trip       @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  mode          TravelMode @default(car)
-  fromLocation  String     @map("from_location")
-  toLocation    String     @map("to_location")
-  departureTime DateTime   @map("departure_time")
-  arrivalTime   DateTime?  @map("arrival_time")
-  notes         String?    @db.Text
-  createdAt     DateTime   @default(now()) @map("created_at")
-  updatedAt     DateTime   @updatedAt @map("updated_at")
-
-  @@index([tripId])
-  @@map("trip_end_details")
-}
-
 enum TravelMode {
   flight
   train
   bus
   car
-}
-
-model TripDestination {
-  id            String      @id @default(uuid())
-  tripId        String
-  trip          Trip        @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  destinationId String
-  destination   Destination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
-  orderIndex    Int         @default(0)
-
-  @@map("trip_destinations")
 }
 
 enum TripStatus {
@@ -441,219 +1077,23 @@ enum TripStatus {
   CANCELLED
 }
 
-model TripDay {
-  id             String          @id @default(uuid())
-  dayNumber      Int
-  date           DateTime
-  tripId         String
-  trip           Trip            @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  itineraryItems ItineraryItem[]
-
-  @@unique([tripId, dayNumber])
-  @@map("trip_days")
-}
-
-model ItineraryItem {
-  id           String      @id @default(uuid())
-  orderIndex   Int
-  startTime    String?     @db.VarChar(5)
-  endTime      String?     @db.VarChar(5)
-  notes        String?
-  tripDayId    String
-  tripDay      TripDay     @relation(fields: [tripDayId], references: [id], onDelete: Cascade)
-  travelSpotId String?
-  travelSpot   TravelSpot? @relation(fields: [travelSpotId], references: [id])
-  activityId   String?
-  activity     Activity?   @relation(fields: [activityId], references: [id])
-  createdAt    DateTime    @default(now())
-  updatedAt    DateTime    @updatedAt
-
-  @@map("itinerary_items")
-}
-
-// ==================== BOOKING / BILLING MODELS ====================
-
 enum BookingType {
   ACTIVITY
   TRANSPORT
-}
-
-model Booking {
-  id              String        @id @default(uuid())
-  bookingRef      String        @unique @default(uuid())
-  type            BookingType   @default(ACTIVITY)
-  numberOfPersons Int
-  totalAmount     Float
-  status          BookingStatus @default(PENDING)
-
-  // Legacy Razorpay fields (kept for backward compat with old bookings)
-  razorpayOrderId   String?
-  razorpayPaymentId String?
-
-  // Cancellation & Refund
-  refundAmount       Float? // Calculated refund amount
-  refundId           String? // Razorpay refund ID
-  refundedAt         DateTime?
-  cancelledAt        DateTime?
-  cancellationReason String?
-  refundPercentage   Int? // e.g. 100, 75, 50, 0
-  cancellationPolicy String? // JSON: computed policy snapshot
-
-  // Scheduling
-  scheduledDate    DateTime? // When the activity/rental happens
-  transportDetails String?   @db.Text // JSON string for pickup/dropoff etc.
-
-  // Relations
-  userId        String
-  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tripId        String?
-  trip          Trip?          @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  activityId    String?
-  activity      Activity?      @relation(fields: [activityId], references: [id])
-  transportId   String?        @unique
-  tripTransport TripTransport? @relation(fields: [transportId], references: [id])
-  payment       Payment?
-
-  createdAt  DateTime           @default(now())
-  updatedAt  DateTime           @updatedAt
-  statusLogs BookingStatusLog[]
-  bill       Bill?
-
-  @@map("bookings")
 }
 
 enum BookingStatus {
   PENDING
   ACCEPTED
   PAID
-  CONFIRMED
-  CANCELLED
-  REFUND_PROCESSING
-  REFUNDED
-  REFUND_FAILED
   REJECTED
-  COMPLETED
-  EXPIRED
+  CANCELLED
 }
-
-model BookingStatusLog {
-  id         String         @id @default(uuid())
-  fromStatus BookingStatus?
-  toStatus   BookingStatus
-  note       String?
-  bookingId  String
-  booking    Booking        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  createdAt  DateTime       @default(now())
-
-  @@map("booking_status_log")
-}
-
-model Bill {
-  id          String     @id @default(uuid())
-  billNumber  String     @unique
-  subtotal    Int
-  platformFee Int
-  taxAmount   Int        @default(0)
-  grandTotal  Int
-  bookingId   String     @unique
-  booking     Booking    @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  isPaid      Boolean    @default(false)
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
-  billItems   BillItem[]
-
-  @@map("bills")
-}
-
-model BillItem {
-  id          String @id @default(uuid())
-  description String
-  quantity    Int
-  unitPrice   Int
-  totalPrice  Int
-  billId      String
-  bill        Bill   @relation(fields: [billId], references: [id], onDelete: Cascade)
-
-  @@map("bill_items")
-}
-
-// ==================== NEW HIERARCHICAL ITINERARY MODELS ====================
 
 enum SlotType {
   MORNING
   AFTERNOON
   EVENING
-}
-
-model ItineraryDay {
-  id            String          @id @default(uuid())
-  tripId        String
-  trip          Trip            @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  dayNumber     Int
-  date          DateTime
-  destinationId String
-  destination   Destination     @relation(fields: [destinationId], references: [id], onDelete: Cascade)
-  slots         ItinerarySlot[]
-  newSlots      Slot[]
-  createdAt     DateTime        @default(now())
-  updatedAt     DateTime        @updatedAt
-
-  @@unique([tripId, dayNumber])
-  @@index([tripId])
-  @@map("itinerary_days")
-}
-
-model ItinerarySlot {
-  id        String          @id @default(uuid())
-  dayId     String
-  day       ItineraryDay    @relation(fields: [dayId], references: [id], onDelete: Cascade)
-  slotType  SlotType
-  startTime String?         @db.VarChar(5) // HH:mm
-  endTime   String?         @db.VarChar(5) // HH:mm
-  spots     ItinerarySpot[]
-  createdAt DateTime        @default(now())
-  updatedAt DateTime        @updatedAt
-
-  @@index([dayId])
-  @@map("itinerary_slots")
-}
-
-model ItinerarySpot {
-  id                        String        @id @default(uuid())
-  slotId                    String
-  slot                      ItinerarySlot @relation(fields: [slotId], references: [id], onDelete: Cascade)
-  spotId                    String
-  spot                      TravelSpot    @relation(fields: [spotId], references: [id], onDelete: Cascade)
-  visitOrder                Int
-  travelMinutesFromPrevious Int           @default(0)
-  routeId                   String?
-  route                     TravelRoute?  @relation(fields: [routeId], references: [id], onDelete: SetNull)
-  createdAt                 DateTime      @default(now())
-  updatedAt                 DateTime      @updatedAt
-
-  @@index([slotId])
-  @@index([spotId])
-  @@map("itinerary_spots")
-}
-
-// ==================== MODERN BLOCK-BASED ITINERARY MODELS ====================
-
-model Slot {
-  id        String       @id @default(uuid())
-  dayId     String       @map("day_id")
-  day       ItineraryDay @relation(fields: [dayId], references: [id], onDelete: Cascade)
-  slotType  SlotType     @map("slot_type")
-  startTime String?      @map("start_time") @db.VarChar(5) // HH:mm
-  endTime   String?      @map("end_time") @db.VarChar(5) // HH:mm
-  position  Int          @default(0)
-  blocks    Block[]
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-
-  @@index([dayId])
-  @@map("slots")
 }
 
 enum TravelType {
@@ -669,276 +1109,30 @@ enum BlockType {
   FREE_TIME
 }
 
-model Block {
-  id          String      @id @default(uuid())
-  slotId      String      @map("slot_id")
-  slot        Slot        @relation(fields: [slotId], references: [id], onDelete: Cascade)
-  blockType   BlockType   @map("block_type")
-  spotId      String?     @map("spot_id")
-  spot        TravelSpot? @relation("SpotBlocks", fields: [spotId], references: [id])
-  title       String
-  description String?
-  startTime   String?     @map("start_time") @db.VarChar(5)
-  endTime     String?     @map("end_time") @db.VarChar(5)
-  duration    Int         @default(0)
-  orderIndex  Int         @map("order_index")
-  metadata    Json?       @default("{}")
-
-  // Travel specific fields
-  fromSpotId        String?     @map("from_spot_id")
-  fromSpot          TravelSpot? @relation("FromSpotBlocks", fields: [fromSpotId], references: [id])
-  toSpotId          String?     @map("to_spot_id")
-  toSpot            TravelSpot? @relation("ToSpotBlocks", fields: [toSpotId], references: [id])
-  distanceKm        Float?      @map("distance_km")
-  travelTimeMinutes Int?        @map("travel_time_minutes")
-  travelType        TravelType? @map("travel_type")
-
-  whatsappNotified Boolean  @default(false)
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
-
-  @@index([slotId])
-  @@index([spotId])
-  @@map("blocks")
+enum ExternalBookingType {
+  FLIGHT
+  HOTEL
+  HOSTEL
+  TRAIN
+  BUS
+  CAB
+  FERRY
+  EXPERIENCE
+  OTHER
 }
 
-// ==================== AI ANALYTICS ====================
-
-model AIGenerationLog {
-  id           String   @id @default(uuid())
-  userId       String
-  model        String   @db.VarChar(50)
-  promptTokens Int      @default(0)
-  outputTokens Int      @default(0)
-  latencyMs    Int      @default(0)
-  success      Boolean  @default(true)
-  errorMessage String?
-  parameters   Json     @default("{}")
-  cacheHit     Boolean  @default(false)
-  fallbackUsed String?  @db.VarChar(50)
-  createdAt    DateTime @default(now())
-
-  @@index([userId])
-  @@index([createdAt])
-  @@map("ai_generation_logs")
+enum ExternalBookingStatus {
+  CONFIRMED
+  CANCELLED
+  PENDING
+  COMPLETED
 }
 
-// ==================== SPOT VISIT TRACKING ====================
-
-model SpotVisit {
-  id        String   @id @default(uuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  spotId    String
-  tripId    String?
-  tripDayId String?
-  visitedAt DateTime @default(now())
-  rating    Int?
-  notes     String?
-
-  @@unique([userId, spotId, tripId])
-  @@index([userId])
-  @@index([tripId])
-  @@map("spot_visits")
+enum ExclusiveCategory {
+  HOSTEL
+  HOTEL
+  STAY
+  FOOD
+  SHOPPING
+  EXPERIENCE
 }
-
-// ==================== TRIP CHECKLIST ====================
-
-model TripChecklist {
-  id        String   @id @default(uuid())
-  tripId    String
-  item      String
-  isChecked Boolean  @default(false)
-  category  String   @default("general") @db.VarChar(30)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([tripId])
-  @@map("trip_checklists")
-}
-
-// ==================== EXPENSE MODELS ====================
-
-model Expense {
-  id         String   @id @default(uuid())
-  title      String
-  amount     Float
-  currency   String   @default("INR")
-  category   String   @default("Other")
-  merchant   String?
-  date       DateTime @default(now())
-  receiptUrl String?
-  tripId     String
-  trip       Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  userId     String
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-
-  @@index([tripId])
-  @@index([userId])
-  @@map("expenses")
-}
-
-// ==================== TRIP NOTES / JOURNAL ====================
-
-model TripNote {
-  id        String   @id @default(uuid())
-  tripId    String
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  dayNumber Int?
-  content   String   @db.Text
-  mood      String?  @db.VarChar(10)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([tripId])
-  @@index([userId])
-  @@map("trip_notes")
-}
-
-// ==================== TRIP SHARING ====================
-
-model TripShareToken {
-  id        String   @id @default(uuid())
-  tripId    String
-  token     String   @unique
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-
-  @@index([token])
-  @@index([tripId])
-  @@map("trip_share_tokens")
-}
-
-// ==================== PASSWORD RESET ====================
-
-model PasswordResetToken {
-  id        String   @id @default(uuid())
-  email     String
-  token     String   @unique
-  expiresAt DateTime
-  used      Boolean  @default(false)
-  createdAt DateTime @default(now())
-
-  @@index([token])
-  @@index([email])
-  @@map("password_reset_tokens")
-}
-
-model EmailVerificationToken {
-  id        String   @id @default(uuid())
-  email     String
-  token     String   @unique
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-
-  @@index([token])
-  @@index([email])
-  @@map("email_verification_tokens")
-}
-
-// ==================== CART MODELS ====================
-
-model CartItem {
-  id     String  @id @default(uuid())
-  userId String
-  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tripId String?
-  trip   Trip?   @relation(fields: [tripId], references: [id], onDelete: Cascade)
-
-  type BookingType // ACTIVITY or TRANSPORT
-
-  activityId String?
-  activity   Activity? @relation(fields: [activityId], references: [id], onDelete: Cascade)
-
-  transportListingId String?
-  transportListing   TransportListing? @relation(fields: [transportListingId], references: [id], onDelete: Cascade)
-
-  numberOfPersons  Int       @default(1)
-  scheduledDate    DateTime?
-  transportDetails String?   @db.Text
-
-  price     Float
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@map("cart_items")
-}
-
-model Circuit {
-  id                  String          @id @default(uuid())
-  circuitName         String          @map("circuit_name")
-  slug                String          @unique
-  description         String?         @db.Text
-  destinationState    String          @map("destination_state") // raw destination/state info
-  tags                Json?           @default("[]") // backpacking, adventure, spiritual, offbeat
-  difficultyLevel     DifficultyLevel @default(moderate) @map("difficulty_level")
-  estimatedBudget     Float?          @map("estimated_budget")
-  recommendedDuration Int             @default(3) @map("recommended_duration")
-  bestSeason          String?         @map("best_season")
-  backpackerScore     Float           @default(5.0) @map("backpacker_score")
-  coverImage          String?         @map("cover_image")
-  status              String          @default("active") // active or inactive
-  isFeatured          Boolean         @default(false) @map("is_featured")
-  isTrending          Boolean         @default(false) @map("is_trending")
-  region              String?         // region classification for backpacker routes
-  
-  stops               CircuitStop[]
-  seasonalInfos       SeasonalInfo[]
-  
-  createdAt           DateTime        @default(now()) @map("created_at")
-  updatedAt           DateTime        @updatedAt @map("updated_at")
-
-  @@map("circuits")
-}
-
-model CircuitStop {
-  id                    String      @id @default(uuid())
-  circuitId             String      @map("circuit_id")
-  circuit               Circuit     @relation(fields: [circuitId], references: [id], onDelete: Cascade)
-  stopOrder             Int         @map("stop_order")
-  destinationId         String      @map("destination_id")
-  destination           Destination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
-  averageStayTime       String      @default("1 day") @map("average_stay_time")
-  travelTimeToNextStop  Int         @default(0) @map("travel_time_to_next_stop") // in minutes
-  transportOptions      Json?       @default("[]") @map("transport_options") // e.g., ["bus", "cab", "shared taxi"]
-  weatherSensitivity    String?     @map("weather_sensitivity")
-  recommendedActivities Json?       @default("[]") @map("recommended_activities")
-  
-  createdAt             DateTime    @default(now()) @map("created_at")
-  updatedAt             DateTime    @updatedAt @map("updated_at")
-
-  @@unique([circuitId, stopOrder])
-  @@map("circuit_stops")
-}
-
-model RecommendedStayDuration {
-  id            String      @id @default(uuid())
-  destinationId String      @unique @map("destination_id")
-  destination   Destination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
-  durationDays  Int         @default(2) @map("duration_days")
-  notes         String?     @db.Text
-  
-  createdAt     DateTime    @default(now()) @map("created_at")
-  updatedAt     DateTime    @updatedAt @map("updated_at")
-
-  @@map("recommended_stay_durations")
-}
-
-model SeasonalInfo {
-  id          String   @id @default(uuid())
-  circuitId   String   @map("circuit_id")
-  circuit     Circuit  @relation(fields: [circuitId], references: [id], onDelete: Cascade)
-  season      String   // monsoon, winter, etc.
-  status      String   @default("ideal") // ideal, warning, avoid
-  warningNote String?  @map("warning_note") @db.Text
-  tips        Json?    @default("[]") // List of custom tips/warnings
-
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
-
-  @@map("seasonal_infos")
-}
-

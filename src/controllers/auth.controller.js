@@ -1,9 +1,12 @@
+const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
+const { v4: uuidv4 } = require('uuid');
 const prisma = require('../config/database');
 const logger = require('../utils/logger');
-const crypto = require('crypto');
-const { sendVerificationEmail } = require('../utils/email');
+const { safeGet, safeSet, safeDel } = require('../config/redis');
+const { sendOtpEmail } = require('../utils/email');
+const { getUserEntitlementSummary } = require('../services/entitlement.service');
 
 const COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -24,123 +27,77 @@ function setTokenCookie(res, token) {
 }
 
 // ---------- Register ----------
+function makeReferralCode(name) {
+  const base = String(name || 'trav').replace(/[^a-zA-Z]/g, '').slice(0, 6).toUpperCase() || 'TRAV';
+  return `${base}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+}
+
 async function register(req, res) {
   try {
-    const { name, email, phone, password } = req.body;
+    const { name, email, phone, password, referralCode } = req.body;
 
-    // Validate required fields
     if (!name || !email || !password) {
       return res.status(400).json({ error: 'Name, email, and password are required.' });
     }
 
-    // Check if user exists
     const existingUser = await prisma.user.findUnique({ where: { email } });
     if (existingUser) {
-      if (existingUser.isVerified) {
-        return res.status(409).json({ error: 'An account with this email already exists.' });
-      }
-      
-      // If unverified, we'll effectively "restart" the verification process
-      // Delete existing tokens for this email first
-      await prisma.emailVerificationToken.deleteMany({ where: { email } });
-      
-      // Update name/phone/password if they changed
-      const passwordHash = await bcrypt.hash(password, 12);
-      await prisma.user.update({
-        where: { email },
-        data: { fullName: name, phone: phone || null, passwordHash }
-      });
-      
-      // Fall through to token generation below
-    } else {
-      // Hash password
-      const passwordHash = await bcrypt.hash(password, 12);
-
-      // Create user
-      await prisma.user.create({
-        data: {
-          fullName: name,
-          email,
-          phone: phone || null,
-          passwordHash,
-          isVerified: false,
-        },
-      });
+      return res.status(409).json({ error: 'An account with this email already exists.' });
     }
 
-    // Generate verification token
-    const tokenValue = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
+    // Referral: reward both sides with an extra itinerary slot
+    let referrer = null;
+    if (referralCode) {
+      referrer = await prisma.user.findUnique({ where: { referralCode: String(referralCode).trim().toUpperCase() } });
+    }
 
-    await prisma.emailVerificationToken.create({
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    const user = await prisma.user.create({
       data: {
+        fullName: name,
         email,
-        token: tokenValue,
-        expiresAt,
+        phone: phone || null,
+        passwordHash,
+        referralCode: makeReferralCode(name),
+        referredBy: referrer?.id || null,
+        extraItinerarySlots: referrer ? 1 : 0,
       },
     });
 
-    // Send verification email
-    const verificationUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/verify-email?token=${tokenValue}`;
-    sendVerificationEmail(email, verificationUrl).catch(err => {
-      logger.error(`Deferred verification email failed for ${email}:`, err);
-    });
+    if (referrer) {
+      await prisma.user.update({
+        where: { id: referrer.id },
+        data: { extraItinerarySlots: { increment: 1 } },
+      }).catch(err => logger.warn('Failed to credit referrer:', err.message));
+      logger.info(`Referral applied: ${referrer.email} → ${user.email} (+1 slot each)`);
+    }
 
-    logger.info(`Verification email sent (initial/retry): ${email}`);
+    const token = generateToken(user.id, user.role);
+    setTokenCookie(res, token);
+
+    logger.info(`New user registered: ${user.email}`);
+    const entitlementSummary = await getUserEntitlementSummary(user.id).catch(() => ({}));
 
     return res.status(201).json({
-      message: 'Registration successful. Please check your email to verify your account.',
-      email: email
+      message: 'Registration successful.',
+      user: {
+        id: user.id,
+        name: user.fullName,
+        email: user.email,
+        phone: user.phone,
+        age: user.age,
+        city: user.city,
+        country: user.country,
+        isProfileComplete: user.isProfileComplete,
+        role: user.role,
+        referralApplied: !!referrer,
+        ...entitlementSummary,
+      },
+      token,
     });
   } catch (error) {
     logger.error('Register error:', error);
-    return res.status(500).json({ error: 'Internal server error.' });
-  }
-}
-
-// ---------- Resend Verification ----------
-async function resendVerification(req, res) {
-  try {
-    const { email } = req.body;
-
-    if (!email) {
-      return res.status(400).json({ error: 'Email is required.' });
-    }
-
-    // Find user
-    const user = await prisma.user.findUnique({ where: { email } });
-    if (!user) {
-      return res.status(404).json({ error: 'No account found with this email.' });
-    }
-
-    if (user.isVerified) {
-      return res.status(400).json({ error: 'This email is already verified.' });
-    }
-
-    // Delete existing tokens
-    await prisma.emailVerificationToken.deleteMany({ where: { email } });
-
-    // Generate new token
-    const tokenValue = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
-
-    await prisma.emailVerificationToken.create({
-      data: {
-        email,
-        token: tokenValue,
-        expiresAt,
-      },
-    });
-
-    // Send email
-    const verificationUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/verify-email?token=${tokenValue}`;
-    await sendVerificationEmail(email, verificationUrl);
-
-    logger.info(`Verification email resent to: ${email}`);
-
-    return res.status(200).json({ message: 'Verification email has been resent.' });
-  } catch (error) {
-    logger.error('resendVerification error:', error);
     return res.status(500).json({ error: 'Internal server error.' });
   }
 }
@@ -154,32 +111,23 @@ async function login(req, res) {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
 
-    // Find user
     const user = await prisma.user.findUnique({ where: { email } });
     if (!user) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
-    // Verify password
     const isMatch = await bcrypt.compare(password, user.passwordHash);
     if (!isMatch) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
-    // Check if verified
-    if (!user.isVerified) {
-      return res.status(403).json({ 
-        error: 'Please verify your email address before logging in.',
-        unverified: true,
-        email: user.email
-      });
-    }
-
-    // Generate token & set cookie
     const token = generateToken(user.id, user.role);
     setTokenCookie(res, token);
 
     logger.info(`User logged in: ${user.email}`);
+
+    const isComplete = user.isProfileComplete || Boolean(user.age && user.city && user.country);
+    const entitlementSummary = await getUserEntitlementSummary(user.id).catch(() => ({}));
 
     return res.status(200).json({
       message: 'Login successful.',
@@ -188,7 +136,13 @@ async function login(req, res) {
         name: user.fullName,
         email: user.email,
         phone: user.phone,
+        age: user.age,
+        city: user.city,
+        country: user.country,
+        isProfileComplete: isComplete,
         role: user.role,
+        avatarUrl: user.avatarUrl,
+        ...entitlementSummary,
       },
       token,
     });
@@ -214,8 +168,18 @@ async function getMe(req, res) {
         fullName: true,
         email: true,
         phone: true,
+        age: true,
+        city: true,
+        country: true,
+        isProfileComplete: true,
         role: true,
         avatarUrl: true,
+        referralCode: true,
+        locationConsentGranted: true,
+        locationConsentAt: true,
+        locationConsentVersion: true,
+        locationRevokedAt: true,
+        TravelerDNAProfile: { where: { isCurrent: true } },
         createdAt: true,
       },
     });
@@ -224,15 +188,41 @@ async function getMe(req, res) {
       return res.status(404).json({ error: 'User not found.' });
     }
 
+    // Lazily backfill referral codes for accounts created before referrals
+    let referralCode = user.referralCode;
+    if (!referralCode) {
+      referralCode = makeReferralCode(user.fullName);
+      await prisma.user.update({ where: { id: user.id }, data: { referralCode } })
+        .catch(() => { referralCode = null; });
+    }
+    const referredCount = await prisma.user.count({ where: { referredBy: user.id } });
+    const entitlementSummary = await getUserEntitlementSummary(user.id).catch(() => ({}));
+
+    const isComplete = user.isProfileComplete || Boolean(user.age && user.city && user.country);
+
     return res.status(200).json({
       user: {
         id: user.id,
         name: user.fullName,
         email: user.email,
         phone: user.phone,
+        age: user.age,
+        city: user.city,
+        country: user.country,
+        isProfileComplete: isComplete,
         role: user.role,
         avatarUrl: user.avatarUrl,
+        travelerDna: user.TravelerDNAProfile?.[0] || null,
+        locationConsent: {
+          granted: Boolean(user.locationConsentGranted),
+          grantedAt: user.locationConsentAt,
+          version: user.locationConsentVersion,
+          revokedAt: user.locationRevokedAt,
+        },
         createdAt: user.createdAt,
+        referralCode,
+        referredCount,
+        ...entitlementSummary,
       },
     });
   } catch (error) {
@@ -241,47 +231,181 @@ async function getMe(req, res) {
   }
 }
 
-// ---------- Verify Email ----------
-async function verifyEmail(req, res) {
+// In-memory OTP storage fallback
+const inMemoryOtpStore = new Map();
+
+// Clean up expired OTPs periodically
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, data] of inMemoryOtpStore.entries()) {
+    if (data.expiresAt < now) {
+      inMemoryOtpStore.delete(key);
+    }
+  }
+}, 60 * 1000);
+
+// ---------- Send OTP ----------
+async function sendOtp(req, res) {
   try {
-    const { token } = req.body;
+    const { email, phone } = req.body;
 
-    if (!token) {
-      return res.status(400).json({ error: 'Verification token is required.' });
+    if (!email && !phone) {
+      return res.status(400).json({ error: 'Please provide either an email or phone number.' });
     }
 
-    // Find token
-    const verificationToken = await prisma.emailVerificationToken.findUnique({
-      where: { token },
-    });
+    const targetKey = String(email || phone).trim().toLowerCase();
+    // Generate cryptographically secure 6-digit numeric OTP
+    const code = crypto.randomInt(100000, 1000000).toString();
+    const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
 
-    if (!verificationToken) {
-      return res.status(400).json({ error: 'Invalid or expired verification token.' });
+    // 1. Store in Upstash Redis (10m TTL)
+    await safeSet(`otp:${targetKey}`, JSON.stringify({ code, attempts: 0 }), 600);
+    // 2. Store in memory store
+    inMemoryOtpStore.set(targetKey, { code, expiresAt, attempts: 0 });
+
+    let emailSent = false;
+    if (email) {
+      emailSent = await sendOtpEmail(email.trim().toLowerCase(), code);
     }
 
-    // Check expiry
-    if (new Date() > verificationToken.expiresAt) {
-      await prisma.emailVerificationToken.delete({ where: { token } });
-      return res.status(400).json({ error: 'Verification token has expired.' });
+    if (process.env.NODE_ENV !== 'production') {
+      logger.info(`OTP generated for ${targetKey}: ${code} (Email sent: ${emailSent})`);
+    } else {
+      logger.info(`OTP generated for ${targetKey} (Email sent: ${emailSent})`);
     }
 
-    // Update user
-    await prisma.user.update({
-      where: { email: verificationToken.email },
-      data: { isVerified: true },
-    });
+    const responsePayload = {
+      success: true,
+      message: email 
+        ? `Verification code sent to ${email}. Valid for 10 minutes.`
+        : `Verification code sent to ${phone}. Valid for 10 minutes.`,
+      target: targetKey,
+    };
 
-    // Delete token
-    await prisma.emailVerificationToken.delete({ where: { token } });
+    // Include devOtp in non-production for fast testing / development
+    if (process.env.NODE_ENV !== 'production') {
+      responsePayload.devOtp = code;
+    }
 
-    logger.info(`Email verified for: ${verificationToken.email}`);
-
-    return res.status(200).json({ message: 'Email verified successfully. You can now log in.' });
+    return res.status(200).json(responsePayload);
   } catch (error) {
-    logger.error('verifyEmail error:', error);
-    return res.status(500).json({ error: 'Internal server error.' });
+    logger.error('sendOtp error:', error);
+    return res.status(500).json({ error: 'Failed to send verification code. Please try again.' });
   }
 }
 
-module.exports = { register, login, logout, getMe, verifyEmail, resendVerification };
+// ---------- Verify OTP & Login/Register ----------
+async function verifyOtp(req, res) {
+  try {
+    const { email, phone, code, name } = req.body;
 
+    if (!code || (!email && !phone)) {
+      return res.status(400).json({ error: 'Verification code and email or phone are required.' });
+    }
+
+    const targetKey = String(email || phone).trim().toLowerCase();
+    const cleanCode = String(code).trim();
+
+    // Check Redis & Memory
+    let redisData = null;
+    try {
+      const raw = await safeGet(`otp:${targetKey}`);
+      if (raw) {
+        redisData = typeof raw === 'string' && raw.startsWith('{') ? JSON.parse(raw) : { code: String(raw) };
+      }
+    } catch {
+      redisData = null;
+    }
+
+    const memRecord = inMemoryOtpStore.get(targetKey);
+    const validMem = memRecord && memRecord.expiresAt > Date.now() && memRecord.code === cleanCode;
+    const validRedis = redisData && String(redisData.code).trim() === cleanCode;
+
+    if (!validRedis && !validMem) {
+      // Increment attempt counter to prevent brute-forcing
+      const currentAttempts = (memRecord?.attempts || redisData?.attempts || 0) + 1;
+      if (currentAttempts >= 5) {
+        await safeDel(`otp:${targetKey}`);
+        inMemoryOtpStore.delete(targetKey);
+        return res.status(429).json({ error: 'Too many failed verification attempts. Verification code invalidated. Please request a new code.' });
+      }
+
+      if (memRecord) {
+        memRecord.attempts = currentAttempts;
+        inMemoryOtpStore.set(targetKey, memRecord);
+      }
+      if (redisData) {
+        redisData.attempts = currentAttempts;
+        await safeSet(`otp:${targetKey}`, JSON.stringify(redisData), 600);
+      }
+
+      return res.status(400).json({ error: 'Invalid or expired verification code.' });
+    }
+
+    // Delete OTP once verified to prevent replay
+    await safeDel(`otp:${targetKey}`);
+    inMemoryOtpStore.delete(targetKey);
+
+    // Find existing user by email or phone
+    let user = null;
+    if (email) {
+      user = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+    }
+    if (!user && phone) {
+      user = await prisma.user.findFirst({ where: { phone: String(phone).trim() } });
+    }
+
+    if (!user) {
+      // Auto-register new user via OTP
+      const userEmail = email ? email.trim().toLowerCase() : `${String(phone).replace(/[^0-9]/g, '')}@travenic.local`;
+      const displayName = name ? name.trim() : (email ? email.split('@')[0] : `Traveler ${String(phone).slice(-4)}`);
+
+      user = await prisma.user.create({
+        data: {
+          fullName: displayName,
+          email: userEmail,
+          phone: phone ? String(phone).trim() : null,
+          passwordHash: await bcrypt.hash(uuidv4(), 12),
+          referralCode: makeReferralCode(displayName),
+          isVerified: true,
+          role: 'TRAVELER',
+        },
+      });
+      logger.info(`New user auto-registered via OTP: ${user.email}`);
+    } else if (!user.isVerified) {
+      user = await prisma.user.update({
+        where: { id: user.id },
+        data: { isVerified: true },
+      });
+    }
+
+    const token = generateToken(user.id, user.role);
+    setTokenCookie(res, token);
+
+    logger.info(`User logged in via OTP: ${user.email}`);
+
+    const isComplete = user.isProfileComplete || Boolean(user.age && user.city && user.country);
+
+    return res.status(200).json({
+      message: 'Verification successful.',
+      user: {
+        id: user.id,
+        name: user.fullName,
+        email: user.email,
+        phone: user.phone,
+        age: user.age,
+        city: user.city,
+        country: user.country,
+        isProfileComplete: isComplete,
+        role: user.role,
+        avatarUrl: user.avatarUrl,
+      },
+      token,
+    });
+  } catch (error) {
+    logger.error('verifyOtp error:', error);
+    return res.status(500).json({ error: 'Verification failed. Please try again.' });
+  }
+}
+
+module.exports = { register, login, logout, getMe, sendOtp, verifyOtp };

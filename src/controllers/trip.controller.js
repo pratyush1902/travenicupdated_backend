@@ -3,16 +3,15 @@ const logger = require('../utils/logger');
 const { createTripSchema } = require('../utils/validators');
 const { generateSmartItinerary } = require('../services/itineraryGenerator');
 const { haversineDistance } = require('../utils/dist');
+const { checkTripCreation, checkTripFeatureAccess, attachPassToTrip } = require('../services/entitlement.service');
+const { getStartOfToday, isTripExpired, syncExpiredTrips } = require('../utils/tripLifecycle');
+const { deleteTripLocation } = require('../services/location.service');
 const jwt = require('jsonwebtoken');
 
 // POST /trips — create trip + auto-generate trip_days
 async function createTrip(req, res) {
   try {
-    const body = { ...req.body };
-    if (body.type && !body.travel_type) body.travel_type = body.type;
-    if (body.style && !body.travel_style) body.travel_style = body.style;
-
-    const parsed = createTripSchema.safeParse(body);
+    const parsed = createTripSchema.safeParse(req.body);
     if (!parsed.success) {
       const fieldErrors = parsed.error.flatten().fieldErrors;
       const errorMsg = Object.entries(fieldErrors)
@@ -21,46 +20,53 @@ async function createTrip(req, res) {
       return res.status(400).json({ error: `Validation failed: ${errorMsg}`, details: fieldErrors });
     }
 
-    const { title: customTitle, state_id, destination_id, destination_ids, start_date, end_date, traveler_count, travel_style, travel_type, start_details, end_details } = parsed.data;
-    
+    const { title: customTitle, state_id, destination_id, destination_ids, start_date, end_date, traveler_count, starting_city, travel_style, travel_type, start_details, end_details } = parsed.data;
+
     // Support legacy destination_id and new destination_ids array
     const destinationsToConnect = destination_ids || (destination_id ? [destination_id] : []);
-    
+
     if (destinationsToConnect.length === 0) {
       return res.status(400).json({ error: 'At least one destination is required.' });
     }
 
     const primaryDestinationId = destinationsToConnect[0];
 
-    // Check subscription limits
-    const user = await prisma.user.findUnique({ where: { id: req.user.userId } });
-    if (!user) return res.status(401).json({ error: 'User not found.' });
+    const startDateCheck = new Date(start_date);
+    const endDateCheck = new Date(end_date);
+    const totalDaysCheck = Math.floor((endDateCheck.getTime() - startDateCheck.getTime()) / (1000 * 60 * 60 * 24)) + 1;
 
-    const extraSlots = user.extraItinerarySlots || 0;
-    const allowedTrips = user.plan === 'PRO' ? 9999 : (1 + extraSlots);
-    
-    const totalTripCount = await prisma.trip.count({
-      where: { userId: req.user.userId }
+    // Tier gate: free tier allows 1 trip (max 5 days, single destination);
+    // Single Trip Generation (₹99) adds +1 standard trip; Whole Trip Pass (₹499) unlocks all features
+    const applyTripPass = Boolean(req.body?.use_trip_pass || req.body?.apply_trip_pass);
+    const isCircuit = Boolean(req.body?.circuit_id || req.body?.is_circuit);
+    const gate = await checkTripCreation(req.user.userId, {
+      totalDays: totalDaysCheck,
+      destinationCount: destinationsToConnect.length,
+      isCircuit,
+      applyTripPass,
+    });
+    if (!gate.allowed) {
+      return res.status(gate.status).json(gate.body);
+    }
+
+    // Verify all selected destinations exist and belong to the same state
+    const matchedDestinations = await prisma.destination.findMany({
+      where: { id: { in: destinationsToConnect } },
+      include: { state: { select: { id: true, name: true } } },
     });
 
-    if (totalTripCount >= allowedTrips) {
-      return res.status(403).json({ 
-        error: 'Itinerary limit reached.', 
-        message: `You have used your limit of ${allowedTrips} itinerary. Upgrade to Pro for unlimited journeys or buy an extra slot!`,
-        limitReached: true,
-        currentPlan: user.plan,
-        allowedTrips
+    if (matchedDestinations.length === 0) {
+      return res.status(404).json({ error: 'Selected destination(s) not found.' });
+    }
+
+    const stateIds = new Set(matchedDestinations.map((d) => d.stateId));
+    if (stateIds.size > 1) {
+      return res.status(400).json({
+        error: 'Multiple destinations must be within the same state. Please select destinations in one state.',
       });
     }
 
-    // Verify primary destination exists
-    const destination = await prisma.destination.findUnique({
-      where: { id: primaryDestinationId },
-      include: { state: { select: { name: true } } },
-    });
-    if (!destination) {
-      return res.status(404).json({ error: 'Primary destination not found.' });
-    }
+    const destination = matchedDestinations.find((d) => d.id === primaryDestinationId) || matchedDestinations[0];
 
     const startDate = new Date(start_date);
     const endDate = new Date(end_date);
@@ -84,8 +90,9 @@ async function createTrip(req, res) {
           startDate,
           endDate,
           travelerCount: traveler_count || 1,
+          startingCity: starting_city || null,
           travelStyle: travel_style || 'Balanced',
-          travelType: Array.isArray(travel_type) ? travel_type.join(', ') : (travel_type || 'Adventure'),
+          travelType: travel_type || 'Adventure',
           userId: req.user.userId,
           stateId: state_id || destination.stateId,
           destinationId: primaryDestinationId,
@@ -132,19 +139,26 @@ async function createTrip(req, res) {
 
       await tx.tripDay.createMany({ data: tripDaysData });
 
+      // Consume an unattached Trip Pass when the trip needs premium entitlements
+      if (gate.consumePass) {
+        const pass = await attachPassToTrip(req.user.userId, newTrip.id, tx);
+        if (!pass) throw new Error('Trip Pass could not be attached. Please try again.');
+        logger.info(`Trip Pass ${pass.id} attached to trip ${newTrip.id}`);
+      }
+
       // Fetch the complete trip with days and destinations
       return tx.trip.findUnique({
         where: { id: newTrip.id },
         include: {
           state: { select: { id: true, name: true } },
           destination: { select: { id: true, name: true } },
-          destinations: { 
+          destinations: {
             include: { destination: { select: { id: true, name: true } } },
             orderBy: { orderIndex: 'asc' }
           },
           tripDays: { orderBy: { dayNumber: 'asc' } },
           startDetails: true,
-        endDetails: true,
+          endDetails: true,
         },
       });
     });
@@ -172,8 +186,10 @@ async function createTrip(req, res) {
 // GET /trips — list all trips for authenticated user
 async function getTrips(req, res) {
   try {
+    await syncExpiredTrips({ userId: req.user.userId });
+
     const trips = await prisma.trip.findMany({
-      where: { 
+      where: {
         OR: [
           { userId: req.user.userId },
           { members: { some: { userId: req.user.userId } } }
@@ -182,40 +198,17 @@ async function getTrips(req, res) {
       orderBy: { createdAt: 'desc' },
       include: {
         destination: { select: { id: true, name: true } },
-        destinations: { 
-          include: { destination: { select: { id: true, name: true } } } 
+        destinations: {
+          include: { destination: { select: { id: true, name: true } } }
         },
         _count: { select: { tripDays: true } },
         members: { include: { user: { select: { id: true, fullName: true, avatarUrl: true } } } },
       },
     });
 
-    // Automatically complete trips if past
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const updatedTrips = await Promise.all(
-      trips.map(async (t) => {
-        const tripEnd = new Date(t.endDate);
-        tripEnd.setHours(0, 0, 0, 0);
-        if (t.status !== 'COMPLETED' && t.status !== 'CANCELLED' && today > tripEnd) {
-          try {
-            await prisma.trip.update({
-              where: { id: t.id },
-              data: { status: 'COMPLETED' }
-            });
-            t.status = 'COMPLETED';
-          } catch (e) {
-            logger.error(`Failed to auto-complete trip in list ${t.id}:`, e);
-          }
-        }
-        return t;
-      })
-    );
-
     return res.status(200).json({
-      count: updatedTrips.length,
-      trips: updatedTrips.map((t) => ({
+      count: trips.length,
+      trips: trips.map((t) => ({
         id: t.id,
         title: t.title,
         startDate: t.startDate,
@@ -237,26 +230,23 @@ async function getTrips(req, res) {
 // GET /trips/active — get current active trip (ONGOING status)
 async function getActiveTrip(req, res) {
   try {
-    console.log('getActiveTrip for user:', req.user.userId);
-    const allTrips = await prisma.trip.findMany({ where: { userId: req.user.userId } });
-    const statuses = allTrips.map(t => ({ id: t.id, status: t.status }));
-    console.log('All trip statuses:', statuses);
-    // Write to a temporary file for the agent to see
-    require('fs').writeFileSync('d:/TravenicV1/trip_debug.json', JSON.stringify(statuses, null, 2));
+    await syncExpiredTrips({ userId: req.user.userId });
+    const todayStart = getStartOfToday();
 
     const trip = await prisma.trip.findFirst({
-      where: { 
+      where: {
         OR: [
           { userId: req.user.userId },
           { members: { some: { userId: req.user.userId } } }
         ],
-        status: 'ONGOING'
+        status: 'ONGOING',
+        endDate: { gte: todayStart },
       },
       orderBy: { startDate: 'desc' },
       include: {
         destination: { select: { id: true, name: true } },
-        destinations: { 
-          include: { destination: { select: { id: true, name: true } } } 
+        destinations: {
+          include: { destination: { select: { id: true, name: true } } }
         },
         _count: { select: { tripDays: true } },
         startDetails: true,
@@ -269,25 +259,6 @@ async function getActiveTrip(req, res) {
     });
 
     if (!trip) {
-      return res.status(404).json({ error: 'No active trip found.' });
-    }
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tripEnd = new Date(trip.endDate);
-    tripEnd.setHours(0, 0, 0, 0);
-
-    if (today > tripEnd) {
-      // Auto complete the trip
-      try {
-        await prisma.trip.update({
-          where: { id: trip.id },
-          data: { status: 'COMPLETED' }
-        });
-        logger.info(`Automatically completed active trip: ${trip.id}`);
-      } catch (err) {
-        logger.error(`Failed to auto-complete active trip ${trip.id}:`, err);
-      }
       return res.status(404).json({ error: 'No active trip found.' });
     }
 
@@ -324,20 +295,20 @@ async function getTripById(req, res) {
       where: { id },
       include: {
         state: { select: { id: true, name: true } },
-        destination: { select: { id: true, name: true, heroImage: true } },
+        destination: { select: { id: true, name: true, heroImage: true, hubInfo: true } },
         destinations: {
-          include: { 
-            destination: { 
-              select: { 
-                id: true, 
-                name: true, 
-                description: true, 
+          include: {
+            destination: {
+              select: {
+                id: true,
+                name: true,
+                description: true,
                 heroImage: true,
                 travelSpots: {
                   select: { id: true, name: true, latitude: true, longitude: true, imageUrl: true }
                 }
-              } 
-            } 
+              }
+            }
           },
           orderBy: { orderIndex: 'asc' }
         },
@@ -358,7 +329,16 @@ async function getTripById(req, res) {
         itineraryDays: {
           orderBy: { dayNumber: 'asc' },
           include: {
-            destination: { select: { id: true, name: true } }
+            destination: { select: { id: true, name: true } },
+            newSlots: {
+              orderBy: { position: 'asc' },
+              include: {
+                blocks: {
+                  orderBy: { orderIndex: 'asc' },
+                  include: { spot: { select: { id: true, name: true, latitude: true, longitude: true } } },
+                },
+              },
+            },
           }
         },
         startDetails: true,
@@ -371,13 +351,15 @@ async function getTripById(req, res) {
       return res.status(404).json({ error: 'Trip not found.' });
     }
 
-    // Automatically complete trip if past
-    await checkAndUpdateTripCompletion(trip);
-
-    // Only the trip owner or a member can view it
+    // Only the trip owner or a member can view it, UNLESS it's a published template
     const isMember = trip.members.some(m => m.userId === req.user.userId);
-    if (trip.userId !== req.user.userId && !isMember && req.user.role !== 'ADMIN') {
+    if (!trip.isTemplate && trip.userId !== req.user.userId && !isMember && req.user.role !== 'ADMIN') {
       return res.status(403).json({ error: 'Access denied.' });
+    }
+
+    if (trip.status === 'ONGOING' && isTripExpired(trip)) {
+      await prisma.trip.update({ where: { id: trip.id }, data: { status: 'COMPLETED' } });
+      trip.status = 'COMPLETED';
     }
 
     return res.status(200).json({
@@ -409,18 +391,30 @@ async function updateTripStatus(req, res) {
       return res.status(403).json({ error: 'Access denied.' });
     }
 
+    if (String(status).toUpperCase() === 'ONGOING' && isTripExpired(trip)) {
+      return res.status(400).json({
+        error: 'Cannot start a trip whose end date has already passed. Please update the trip dates first.',
+      });
+    }
+
     const updatedTrip = await prisma.trip.update({
       where: { id },
       data: { status },
       include: {
         destination: { select: { id: true, name: true } },
-        destinations: { 
-          include: { destination: { select: { id: true, name: true } } } 
+        destinations: {
+          include: { destination: { select: { id: true, name: true } } }
         },
         startDetails: true,
         endDetails: true,
       }
     });
+
+    if (['COMPLETED', 'CANCELLED'].includes(String(status).toUpperCase())) {
+      await deleteTripLocation(id).catch((err) =>
+        logger.warn(`Failed to clear live location for ended trip ${id}: ${err.message}`)
+      );
+    }
 
     logger.info(`Trip status updated: ${updatedTrip.id} to ${status}`);
 
@@ -434,24 +428,279 @@ async function updateTripStatus(req, res) {
   }
 }
 
+// PATCH /trips/:id — comprehensive trip update (dates, duration, title, destinations, travelers)
+async function updateTrip(req, res) {
+  try {
+    const { id } = req.params;
+    const {
+      title,
+      startDate: newStartStr,
+      endDate: newEndStr,
+      travelerCount,
+      travelStyle,
+      travelType,
+      startingCity,
+      removeDestinationId,
+    } = req.body;
+
+    const trip = await prisma.trip.findUnique({
+      where: { id },
+      include: {
+        destinations: { include: { destination: true }, orderBy: { orderIndex: 'asc' } },
+        destination: true,
+        tripDays: {
+          orderBy: { dayNumber: 'asc' },
+          include: { itineraryItems: { include: { activity: true } } }
+        },
+        itineraryDays: {
+          orderBy: { dayNumber: 'asc' },
+          include: { newSlots: { include: { blocks: true } } },
+        },
+        externalBookings: true,
+        bookings: {
+          include: {
+            activity: {
+              include: {
+                travelSpot: { select: { id: true, name: true, destinationId: true } }
+              }
+            }
+          }
+        },
+      },
+    });
+
+    if (!trip) return res.status(404).json({ error: 'Trip not found.' });
+    if (trip.userId !== req.user.userId && req.user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Only the trip owner can modify this trip.' });
+    }
+
+    const oldStartDate = new Date(trip.startDate);
+    const oldEndDate = new Date(trip.endDate);
+    const oldDuration = Math.max(1, Math.round((oldEndDate - oldStartDate) / 86400000) + 1);
+
+    const newStartDate = newStartStr ? new Date(newStartStr) : oldStartDate;
+    newStartDate.setHours(0, 0, 0, 0);
+
+    const newEndDate = newEndStr ? new Date(newEndStr) : oldEndDate;
+    newEndDate.setHours(0, 0, 0, 0);
+
+    if (newEndDate < newStartDate) {
+      return res.status(400).json({ error: 'End date cannot be earlier than start date.' });
+    }
+
+    const newDuration = Math.max(1, Math.round((newEndDate - newStartDate) / 86400000) + 1);
+    const dateShiftDays = Math.round((newStartDate - oldStartDate) / 86400000);
+    const dateForDay = (dayNum) => new Date(newStartDate.getTime() + (dayNum - 1) * 86400000);
+
+    let truncatedSpotsCount = 0;
+
+    const updatedTrip = await prisma.$transaction(async (tx) => {
+      // 1. If duration is reduced: prune days beyond newDuration
+      if (newDuration < oldDuration) {
+        const truncatedDays = trip.itineraryDays.filter(d => d.dayNumber > newDuration);
+        for (const td of truncatedDays) {
+          for (const slot of td.newSlots || []) {
+            truncatedSpotsCount += (slot.blocks || []).length;
+          }
+        }
+
+        await tx.itineraryDay.deleteMany({
+          where: { tripId: id, dayNumber: { gt: newDuration } }
+        });
+        await tx.tripDay.deleteMany({
+          where: { tripId: id, dayNumber: { gt: newDuration } }
+        });
+      }
+
+      // 2. If duration is increased: create missing days
+      if (newDuration > oldDuration) {
+        for (let d = oldDuration + 1; d <= newDuration; d++) {
+          await tx.tripDay.create({
+            data: { tripId: id, dayNumber: d, date: dateForDay(d) }
+          });
+          await tx.itineraryDay.create({
+            data: { tripId: id, dayNumber: d, date: dateForDay(d), destinationId: trip.destinationId }
+          });
+        }
+      }
+
+      // 3. Update calendar dates for all remaining days
+      for (let d = 1; d <= Math.min(oldDuration, newDuration); d++) {
+        const dDate = dateForDay(d);
+        await tx.tripDay.updateMany({
+          where: { tripId: id, dayNumber: d },
+          data: { date: dDate }
+        });
+        await tx.itineraryDay.updateMany({
+          where: { tripId: id, dayNumber: d },
+          data: { date: dDate }
+        });
+      }
+
+      // 4. Handle Destination removal if requested
+      if (removeDestinationId) {
+        await tx.tripDestination.deleteMany({
+          where: { tripId: id, destinationId: removeDestinationId }
+        });
+        if (trip.destinationId === removeDestinationId) {
+          const remaining = trip.destinations.find(d => d.destinationId !== removeDestinationId);
+          if (remaining) {
+            await tx.trip.update({ where: { id }, data: { destinationId: remaining.destinationId } });
+            await tx.itineraryDay.updateMany({
+              where: { tripId: id, destinationId: removeDestinationId },
+              data: { destinationId: remaining.destinationId }
+            });
+          }
+        }
+      }
+
+      // 5. Update primary trip record
+      return await tx.trip.update({
+        where: { id },
+        data: {
+          title: title?.trim() || trip.title,
+          startDate: newStartDate,
+          endDate: newEndDate,
+          travelerCount: travelerCount ? parseInt(travelerCount) : trip.travelerCount,
+          travelStyle: travelStyle?.trim() || trip.travelStyle,
+          travelType: travelType?.trim() || trip.travelType,
+          startingCity: startingCity !== undefined ? (startingCity?.trim() || null) : trip.startingCity,
+        },
+        include: {
+          destination: true,
+          destinations: { include: { destination: true }, orderBy: { orderIndex: 'asc' } },
+          startDetails: true,
+          endDetails: true,
+          tripDays: { orderBy: { dayNumber: 'asc' } },
+          itineraryDays: {
+            orderBy: { dayNumber: 'asc' },
+            include: {
+              destination: { select: { id: true, name: true } },
+              newSlots: {
+                orderBy: { position: 'asc' },
+                include: {
+                  blocks: {
+                    orderBy: { orderIndex: 'asc' },
+                    include: { spot: { select: { id: true, name: true, latitude: true, longitude: true } } },
+                  },
+                },
+              },
+            },
+          },
+        }
+      });
+    });
+
+    // 6. Booking Reconciliation & Conflict Audit
+    const bookingConflicts = [];
+
+    // A) Audit Paid Travenic Marketplace Activities
+    for (const mb of trip.bookings || []) {
+      if (['CANCELLED', 'REFUNDED'].includes(mb.status)) continue;
+      const issues = [];
+      let scheduledDay = null;
+
+      for (const td of trip.tripDays || []) {
+        if (td.itineraryItems.some(item => item.activityId === mb.activityId)) {
+          scheduledDay = td.dayNumber;
+          break;
+        }
+      }
+      if (!scheduledDay) {
+        for (const iday of trip.itineraryDays || []) {
+          for (const slot of iday.newSlots || []) {
+            if (slot.blocks.some(b => b.spotId === mb.activity?.travelSpotId)) {
+              scheduledDay = iday.dayNumber;
+              break;
+            }
+          }
+          if (scheduledDay) break;
+        }
+      }
+
+      if (scheduledDay && scheduledDay > newDuration) {
+        issues.push(`Booked for Day ${scheduledDay}, which has been removed because trip duration is now ${newDuration} days. (Paid: ₹${mb.totalAmount})`);
+      }
+
+      if (removeDestinationId && mb.activity?.travelSpot?.destinationId === removeDestinationId) {
+        issues.push(`Activity is located in a destination that was removed from your circuit. (Paid: ₹${mb.totalAmount})`);
+      }
+
+      if (issues.length > 0) {
+        bookingConflicts.push({
+          id: mb.id,
+          title: mb.activity?.name || 'Marketplace Activity',
+          type: 'TRAVENIC_MARKETPLACE',
+          platform: 'Travenic Marketplace',
+          confirmationNo: mb.bookingRef,
+          totalAmount: mb.totalAmount,
+          status: mb.status,
+          issues,
+          resolutionPolicy: 'Full refund to original payment method or free date reschedule available.',
+        });
+      }
+    }
+
+    // B) Audit External Imported Bookings (Flights, Hotels, Trains)
+    for (const eb of trip.externalBookings || []) {
+      const issues = [];
+      const ebDate = eb.checkIn || eb.departureTime;
+      if (ebDate) {
+        const d = new Date(ebDate);
+        if (d < newStartDate || d > newEndDate) {
+          issues.push(`Scheduled on ${d.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })}, which is outside your new trip window (${newStartDate.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })} – ${newEndDate.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })})`);
+        }
+      }
+      if (eb.dayNumber && eb.dayNumber > newDuration) {
+        issues.push(`Attached to Day ${eb.dayNumber}, which was removed because trip duration is now ${newDuration} days`);
+      }
+      if (removeDestinationId && eb.toLocation?.toLowerCase().includes(removeDestinationId)) {
+        issues.push(`Reservation belongs to a destination that was removed from your itinerary`);
+      }
+      if (issues.length > 0) {
+        bookingConflicts.push({
+          id: eb.id,
+          title: eb.title,
+          type: eb.type,
+          platform: eb.platform || 'External Provider',
+          confirmationNo: eb.confirmationNo,
+          issues,
+          resolutionPolicy: 'Reschedule directly through provider portal or update confirmation details.',
+        });
+      }
+    }
+
+    logger.info(`Trip ${id} modified: ${oldDuration}d -> ${newDuration}d, shift: ${dateShiftDays}d`);
+
+    return res.status(200).json({
+      message: 'Trip updated successfully.',
+      trip: formatTripResponse(updatedTrip),
+      summary: {
+        durationChange: newDuration - oldDuration,
+        newDuration,
+        oldDuration,
+        dateShiftDays,
+        truncatedSpotsCount,
+        conflictsCount: bookingConflicts.length,
+      },
+      bookingConflicts,
+    });
+  } catch (error) {
+    logger.error('updateTrip error:', error);
+    return res.status(500).json({ error: 'Failed to update trip.' });
+  }
+}
+
 // POST /trips/:id/generate-itinerary
 async function generateItinerary(req, res) {
   try {
     const { id } = req.params;
-    
+
     // Check if trip exists and belongs to user
     const trip = await prisma.trip.findUnique({ where: { id } });
     if (!trip) return res.status(404).json({ error: 'Trip not found.' });
     if (trip.userId !== req.user.userId && req.user.role !== 'ADMIN') {
       return res.status(403).json({ error: 'Access denied.' });
-    }
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tripEnd = new Date(trip.endDate);
-    tripEnd.setHours(0, 0, 0, 0);
-    if (today > tripEnd) {
-      return res.status(400).json({ error: 'This trip is completed ("Done & Dusted") and cannot be modified.' });
     }
 
     const result = await generateSmartItinerary(id);
@@ -471,18 +720,9 @@ async function getDayTimeline(req, res) {
   try {
     const { id: tripId, dayId } = req.params;
 
-    const dayNumber = parseInt(dayId);
-    const queryWhere = (dayId.length > 5) ? { id: dayId } : { tripId, dayNumber };
+    const queryWhere = (dayId.length > 5) ? { id: dayId } : { tripId_dayNumber: { tripId, dayNumber: parseInt(dayId) } };
 
-    const bookings = await prisma.booking.findMany({
-      where: { tripId, type: 'ACTIVITY' }
-    });
-    const bookedActivityIds = bookings
-      .filter(b => ['PAID', 'CONFIRMED', 'COMPLETED', 'ACCEPTED'].includes(b.status))
-      .map(b => b.activityId)
-      .filter(Boolean);
-
-    let day = await prisma.itineraryDay.findFirst({
+    let day = await prisma.itineraryDay.findUnique({
       where: queryWhere,
       include: {
         newSlots: {
@@ -553,8 +793,8 @@ async function getDayTimeline(req, res) {
 
     if (!day) {
       // Fallback: Check if dayId refers to a tripDay (legacy model)
-      const tripDay = await prisma.tripDay.findFirst({
-        where: queryWhere,
+      const tripDay = await prisma.tripDay.findUnique({
+        where: { id: dayId },
         include: {
           itineraryItems: {
             orderBy: { orderIndex: 'asc' },
@@ -567,10 +807,7 @@ async function getDayTimeline(req, res) {
         }
       });
 
-      if (!tripDay) return res.status(404).json({ 
-        error: 'Day not found.', 
-        debug: { tripId, dayId, queryWhere, dayNumber } 
-      });
+      if (!tripDay) return res.status(404).json({ error: 'Day not found.' });
       if (tripDay.tripId !== tripId) return res.status(400).json({ error: 'Day does not belong to this trip.' });
 
       // Synthesize a day timeline from itineraryItems
@@ -600,11 +837,7 @@ async function getDayTimeline(req, res) {
           endTime: item.endTime,
           description: item.notes,
           orderIndex: item.orderIndex,
-          activities: item.travelSpot?.activities?.map(act => ({
-            ...act,
-            isBooked: bookedActivityIds.includes(act.id),
-            bookingStatus: bookings.find(b => b.activityId === act.id)?.status || null
-          }))
+          activities: item.travelSpot?.activities
         });
       });
 
@@ -654,11 +887,7 @@ async function getDayTimeline(req, res) {
           travel_type: block.travelType,
           from: block.fromSpot?.destination?.name,
           to: block.toSpot?.destination?.name,
-          activities: block.spot?.activities?.map(act => ({
-            ...act,
-            isBooked: bookedActivityIds.includes(act.id),
-            bookingStatus: bookings.find(b => b.activityId === act.id)?.status || null
-          }))
+          activities: block.spot?.activities
         })),
         spots: [] // backwards compatibility for frontend loops that haven't updated yet
       }));
@@ -681,6 +910,7 @@ async function getDayTimeline(req, res) {
 
     // Format response
     const response = {
+      id: day.id,
       day_number: day.dayNumber,
       date: day.date,
       combined_polyline: combinedPolyline,
@@ -694,10 +924,10 @@ async function getDayTimeline(req, res) {
           block_type: 'SPOT',
           spot_id: is.spot.id,
           name: is.spot.name,
-          image: is.spot.imageUrl,
+          image: is.spot.imageUrl || null,
           visit_duration: is.spot.visitDurationMinutes,
-          startTime: is.startTime,
-          endTime: is.endTime,
+          startTime: is.startTime || slot.startTime,
+          endTime: is.endTime || slot.endTime,
           description: is.spot.description,
           orderIndex: idx,
           latitude: is.spot.latitude,
@@ -706,11 +936,7 @@ async function getDayTimeline(req, res) {
           distance_km: is.travelKmFromPrevious,
           travel_time_minutes: is.travelMinutesFromPrevious,
           geometry: is.route?.geometry,
-          activities: is.spot?.activities?.map(act => ({
-            ...act,
-            isBooked: bookedActivityIds.includes(act.id),
-            bookingStatus: bookings.find(b => b.activityId === act.id)?.status || null
-          }))
+          activities: is.spot?.activities
         })),
         spots: slot.spots.map(is => ({
           spot_id: is.spot.id,
@@ -741,7 +967,6 @@ async function rebuildDayTimeline(req, res) {
     const day = await prisma.itineraryDay.findUnique({
       where: { id: dayId },
       include: {
-        trip: true,
         slots: {
           include: {
             spots: {
@@ -754,20 +979,6 @@ async function rebuildDayTimeline(req, res) {
 
     if (!day) return res.status(404).json({ error: 'Day not found.' });
     if (day.tripId !== tripId) return res.status(400).json({ error: 'Day does not belong to this trip.' });
-
-    // Lock check if trip or day is passed
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tripEnd = new Date(day.trip.endDate);
-    tripEnd.setHours(0, 0, 0, 0);
-    if (today > tripEnd) {
-      return res.status(400).json({ error: 'This trip is completed ("Done & Dusted") and cannot be modified.' });
-    }
-    const dayDate = new Date(day.date);
-    dayDate.setHours(0, 0, 0, 0);
-    if (dayDate < today) {
-      return res.status(400).json({ error: 'This itinerary day has passed and cannot be modified.' });
-    }
 
     // 2. Extract spots (filter out existing "Free Exploration" placeholders)
     const existingSpots = day.slots
@@ -817,7 +1028,7 @@ async function rebuildDayTimeline(req, res) {
 
     // 5. Update slots (Transaction)
     const routeService = require('../services/routeService');
-    
+
     await prisma.$transaction(async (tx) => {
       const slotIds = day.slots.map(s => s.id);
       await tx.itinerarySpot.deleteMany({ where: { slotId: { in: slotIds } } });
@@ -837,7 +1048,7 @@ async function rebuildDayTimeline(req, res) {
         if (i > 0 && reorderedSpots[i]) {
           const prev = reorderedSpots[i - 1];
           const curr = reorderedSpots[i];
-          
+
           try {
             const route = await routeService.getRouteBetweenSpots(prev, curr);
             if (route) {
@@ -845,8 +1056,8 @@ async function rebuildDayTimeline(req, res) {
               routeId = route.id;
             }
           } catch (routeError) {
-             const distance = haversineDistance(prev.latitude, prev.longitude, curr.latitude, curr.longitude);
-             travelMinutes = Math.round((distance / 40) * 60);
+            const distance = haversineDistance(prev.latitude, prev.longitude, curr.latitude, curr.longitude);
+            travelMinutes = Math.round((distance / 40) * 60);
           }
         }
 
@@ -892,21 +1103,10 @@ async function upsertTripStartDetails(req, res) {
   try {
     const { id: tripId } = req.params;
     const { start_details } = req.body;
-    
+
     const parsed = createTripSchema.shape.start_details.safeParse(start_details);
     if (!parsed.success) {
       return res.status(400).json({ error: "Invalid input", details: parsed.error.errors });
-    }
-
-    const trip = await prisma.trip.findUnique({ where: { id: tripId } });
-    if (!trip) return res.status(404).json({ error: 'Trip not found.' });
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tripEnd = new Date(trip.endDate);
-    tripEnd.setHours(0, 0, 0, 0);
-    if (today > tripEnd) {
-      return res.status(400).json({ error: 'This trip is completed ("Done & Dusted") and cannot be modified.' });
     }
 
     const { mode, from_location, to_location, arrival_time, departure_time, notes } = parsed.data;
@@ -943,21 +1143,10 @@ async function upsertTripEndDetails(req, res) {
   try {
     const { id: tripId } = req.params;
     const { end_details } = req.body;
-    
+
     const parsed = createTripSchema.shape.end_details.safeParse(end_details);
     if (!parsed.success) {
       return res.status(400).json({ error: "Invalid input", details: parsed.error.errors });
-    }
-
-    const trip = await prisma.trip.findUnique({ where: { id: tripId } });
-    if (!trip) return res.status(404).json({ error: 'Trip not found.' });
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tripEnd = new Date(trip.endDate);
-    tripEnd.setHours(0, 0, 0, 0);
-    if (today > tripEnd) {
-      return res.status(400).json({ error: 'This trip is completed ("Done & Dusted") and cannot be modified.' });
     }
 
     const { mode, from_location, to_location, departure_time, arrival_time, notes } = parsed.data;
@@ -999,6 +1188,9 @@ async function generateInviteLink(req, res) {
     if (!trip) return res.status(404).json({ error: 'Trip not found.' });
     if (trip.userId !== req.user.userId) return res.status(403).json({ error: 'Only the trip owner can create invites.' });
 
+    const featureGate = await checkTripFeatureAccess(req.user.userId, tripId, 'Trip Collaborator Invites');
+    if (!featureGate.allowed) return res.status(featureGate.status).json(featureGate.body);
+
     const inviteToken = jwt.sign(
       { tripId, role, type: 'TRIP_INVITE' },
       process.env.JWT_SECRET,
@@ -1006,7 +1198,7 @@ async function generateInviteLink(req, res) {
     );
 
     const inviteUrl = `${process.env.FRONTEND_URL}/invite/${inviteToken}`;
-    
+
     return res.status(200).json({ inviteUrl, token: inviteToken });
   } catch (error) {
     logger.error('generateInviteLink error:', error);
@@ -1057,30 +1249,286 @@ async function acceptInvite(req, res) {
   }
 }
 
-// Helper to check and update trip completion
-async function checkAndUpdateTripCompletion(trip) {
-  if (!trip) return null;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const tripEnd = new Date(trip.endDate);
-  tripEnd.setHours(0, 0, 0, 0);
+// Helper to format trip response
+// ╔══════════════════════════════════════════════════════════════════════╗
+// ║  TRIP TEMPLATES — publish a trip, browse, clone                      ║
+// ╚══════════════════════════════════════════════════════════════════════╝
 
-  if (trip.status !== 'COMPLETED' && trip.status !== 'CANCELLED' && today > tripEnd) {
-    try {
-      await prisma.trip.update({
-        where: { id: trip.id },
-        data: { status: 'COMPLETED' }
-      });
-      trip.status = 'COMPLETED';
-      logger.info(`Automatically completed trip: ${trip.id}`);
-    } catch (err) {
-      logger.error(`Failed to auto-complete trip ${trip.id}:`, err);
-    }
+// POST /trips/:id/template  { publish: boolean }
+async function publishTemplate(req, res) {
+  try {
+    const { id } = req.params;
+    const publish = req.body?.publish !== false;
+
+    const trip = await prisma.trip.findUnique({ where: { id }, select: { userId: true } });
+    if (!trip) return res.status(404).json({ error: 'Trip not found.' });
+    if (trip.userId !== req.user.userId) return res.status(403).json({ error: 'Only the trip owner can publish it.' });
+
+    const updated = await prisma.trip.update({ where: { id }, data: { isTemplate: publish } });
+    return res.json({ message: publish ? 'Trip published as template.' : 'Template unpublished.', isTemplate: updated.isTemplate });
+  } catch (error) {
+    logger.error('publishTemplate error:', error);
+    return res.status(500).json({ error: 'Internal server error.' });
   }
-  return trip;
 }
 
-// Helper to format trip response
+// GET /trips/templates/list — public gallery of published trips
+async function listTemplates(req, res) {
+  try {
+    const templates = await prisma.trip.findMany({
+      where: { isTemplate: true },
+      orderBy: { updatedAt: 'desc' },
+      take: 50,
+      select: {
+        id: true,
+        title: true,
+        startDate: true,
+        endDate: true,
+        travelerCount: true,
+        totalBudget: true,
+        travelStyle: true,
+        travelType: true,
+        startingCity: true,
+        user: { select: { fullName: true } },
+        destination: { select: { id: true, name: true, heroImage: true } },
+        destinations: { orderBy: { orderIndex: 'asc' }, select: { destination: { select: { id: true, name: true, heroImage: true } } } },
+        _count: { select: { itineraryDays: true } },
+        itineraryDays: {
+          orderBy: { dayNumber: 'asc' },
+          select: {
+            dayNumber: true,
+            destination: { select: { name: true } },
+            newSlots: {
+              orderBy: { position: 'asc' },
+              select: {
+                slotType: true,
+                blocks: {
+                  orderBy: { orderIndex: 'asc' },
+                  select: {
+                    id: true,
+                    title: true,
+                    blockType: true,
+                    duration: true,
+                    description: true,
+                    spot: { select: { id: true, name: true, imageUrl: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    return res.json({
+      templates: templates.map(t => {
+        const days = Math.max(t._count.itineraryDays, Math.round((new Date(t.endDate) - new Date(t.startDate)) / 86400000) + 1);
+        const destinationList = t.destinations.length
+          ? t.destinations.map(d => d.destination.name)
+          : [t.destination?.name].filter(Boolean);
+
+        const itineraryDayMap = new Map();
+        (t.itineraryDays || []).forEach(day => {
+          itineraryDayMap.set(day.dayNumber, day);
+        });
+
+        let totalSpots = 0;
+        const dayPreviews = [];
+
+        for (let dayNum = 1; dayNum <= days; dayNum++) {
+          const day = itineraryDayMap.get(dayNum);
+          const spots = [];
+          if (day) {
+            (day.newSlots || []).forEach(slot => {
+              (slot.blocks || []).forEach(block => {
+                if (block.spot?.name || block.title) {
+                  totalSpots++;
+                  spots.push({
+                    id: block.id,
+                    title: block.title || block.spot?.name,
+                    slotType: slot.slotType,
+                    duration: block.duration,
+                    description: block.description,
+                    spotName: block.spot?.name,
+                    spotImage: block.spot?.imageUrl,
+                  });
+                }
+              });
+            });
+          }
+
+          dayPreviews.push({
+            dayNumber: dayNum,
+            destinationName: day?.destination?.name || destinationList[0] || 'Explore',
+            spots,
+          });
+        }
+
+        // Determine hero image
+        const heroImage = t.destination?.heroImage
+          || t.destinations.find(d => d.destination?.heroImage)?.destination?.heroImage
+          || dayPreviews.flatMap(d => d.spots).find(s => s.spotImage)?.spotImage
+          || 'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=800&auto=format&fit=crop';
+
+        return {
+          id: t.id,
+          title: t.title,
+          days,
+          travelerCount: t.travelerCount,
+          totalBudget: t.totalBudget,
+          travelStyle: t.travelStyle || 'Balanced',
+          travelType: t.travelType || 'Adventure',
+          startingCity: t.startingCity || null,
+          author: t.user?.fullName || 'Traveler',
+          heroImage,
+          destinations: destinationList,
+          totalSpots,
+          dayPreviews,
+        };
+      }),
+    });
+  } catch (error) {
+    logger.error('listTemplates error:', error);
+    return res.status(500).json({ error: 'Internal server error.' });
+  }
+}
+
+// POST /trips/templates/:id/clone — copy a template into my account with custom options
+async function cloneTemplate(req, res) {
+  try {
+    const { id } = req.params;
+    const userId = req.user.userId;
+
+    const source = await prisma.trip.findUnique({
+      where: { id },
+      include: {
+        destinations: { orderBy: { orderIndex: 'asc' } },
+        itineraryDays: {
+          orderBy: { dayNumber: 'asc' },
+          include: { newSlots: { orderBy: { position: 'asc' }, include: { blocks: { orderBy: { orderIndex: 'asc' } } } } },
+        },
+      },
+    });
+    if (!source || !source.isTemplate) return res.status(404).json({ error: 'Template not found.' });
+
+    const durationDays = Math.max(1, Math.round((new Date(source.endDate) - new Date(source.startDate)) / 86400000) + 1);
+    const gate = await checkTripCreation(userId, {
+      totalDays: durationDays,
+      destinationCount: source.destinations.length || 1,
+      isCircuit: false,
+      applyTripPass: Boolean(req.body?.use_trip_pass || req.body?.apply_trip_pass),
+    });
+    if (!gate.allowed) {
+      return res.status(gate.status).json(gate.body);
+    }
+    const startDate = req.body?.startDate ? new Date(req.body.startDate) : new Date(Date.now() + 7 * 86400000);
+    startDate.setHours(0, 0, 0, 0);
+    const endDate = new Date(startDate.getTime() + (durationDays - 1) * 86400000);
+
+    const dateForDay = (dayNumber) => new Date(startDate.getTime() + (dayNumber - 1) * 86400000);
+
+    const title = req.body?.title?.trim() || source.title;
+    const travelerCount = req.body?.travelerCount ? parseInt(req.body.travelerCount) : source.travelerCount;
+    const travelStyle = req.body?.travelStyle?.trim() || source.travelStyle || 'Balanced';
+    const travelType = req.body?.travelType?.trim() || source.travelType || 'Adventure';
+    const startingCity = req.body?.startingCity?.trim() || source.startingCity || null;
+    const totalBudget = req.body?.totalBudget ? parseFloat(req.body.totalBudget) : source.totalBudget;
+
+    const newTrip = await prisma.$transaction(async (tx) => {
+      const trip = await tx.trip.create({
+        data: {
+          title,
+          startDate,
+          endDate,
+          travelerCount,
+          totalBudget,
+          travelStyle,
+          travelType,
+          startingCity,
+          status: 'DRAFT',
+          clonedFromId: source.id,
+          userId,
+          stateId: source.stateId,
+          destinationId: source.destinationId,
+        },
+      });
+
+      if (source.destinations.length) {
+        await tx.tripDestination.createMany({
+          data: source.destinations.map(d => ({ tripId: trip.id, destinationId: d.destinationId, orderIndex: d.orderIndex })),
+        });
+      }
+
+      await tx.tripDay.createMany({
+        data: Array.from({ length: durationDays }, (_, i) => ({ tripId: trip.id, dayNumber: i + 1, date: dateForDay(i + 1) })),
+      });
+
+      for (const day of source.itineraryDays) {
+        await tx.itineraryDay.create({
+          data: {
+            tripId: trip.id,
+            dayNumber: day.dayNumber,
+            date: dateForDay(day.dayNumber),
+            destinationId: day.destinationId,
+            newSlots: {
+              create: day.newSlots.map(slot => ({
+                slotType: slot.slotType,
+                startTime: slot.startTime,
+                endTime: slot.endTime,
+                position: slot.position,
+                blocks: {
+                  create: slot.blocks.map(b => ({
+                    blockType: b.blockType,
+                    spotId: b.spotId,
+                    title: b.title,
+                    description: b.description,
+                    startTime: b.startTime,
+                    endTime: b.endTime,
+                    duration: b.duration,
+                    orderIndex: b.orderIndex,
+                    metadata: b.metadata || {},
+                    fromSpotId: b.fromSpotId,
+                    toSpotId: b.toSpotId,
+                    distanceKm: b.distanceKm,
+                    travelTimeMinutes: b.travelTimeMinutes,
+                    travelType: b.travelType,
+                  })),
+                },
+              })),
+            },
+          },
+        });
+      }
+
+      if (gate.consumePass) {
+        const pass = await attachPassToTrip(userId, trip.id, tx);
+        if (!pass) throw new Error('Trip Pass could not be attached. Please try again.');
+      }
+
+      return trip;
+    });
+
+    logger.info(`Trip template ${source.id} cloned to ${newTrip.id} by ${userId}`);
+    return res.status(201).json({ message: 'Trip cloned! Adjust dates and make it yours.', tripId: newTrip.id });
+  } catch (error) {
+    logger.error('cloneTemplate error:', error);
+    return res.status(500).json({ error: 'Failed to clone template.' });
+  }
+}
+
+// Parse admin hub text: one hub per line — "Delhi: Overnight Volvo (12h, ₹1400) | Train to Chandigarh"
+function parseHubInfo(hubInfo) {
+  if (!hubInfo || !String(hubInfo).trim()) return { required: false, hubs: [] };
+  const hubs = String(hubInfo).split('\n').map(line => {
+    const idx = line.indexOf(':');
+    if (idx === -1) return null;
+    const city = line.slice(0, idx).trim();
+    const options = line.slice(idx + 1).split('|').map(s => s.trim()).filter(Boolean);
+    return city ? { city, options } : null;
+  }).filter(Boolean);
+  return { required: hubs.length > 0, hubs };
+}
+
 function formatTripResponse(trip) {
   return {
     id: trip.id,
@@ -1090,6 +1538,9 @@ function formatTripResponse(trip) {
     travelerCount: trip.travelerCount,
     totalBudget: trip.totalBudget,
     status: trip.status,
+    isTemplate: trip.isTemplate,
+    startingCity: trip.startingCity || null,
+    gateway: parseHubInfo(trip.destination?.hubInfo),
     destination: trip.destination,
     destinations: trip.destinations || [],
     tripDays: trip.tripDays?.map((d) => ({
@@ -1113,17 +1564,57 @@ function formatTripResponse(trip) {
   };
 }
 
-module.exports = { 
-  createTrip, 
-  getTrips, 
-  getTripById, 
-  updateTripStatus, 
-  getActiveTrip, 
-  generateItinerary, 
-  getDayTimeline, 
-  rebuildDayTimeline, 
-  upsertTripStartDetails, 
+// DELETE /trips/:id
+async function deleteTrip(req, res) {
+  try {
+    const { id } = req.params;
+    const userId = req.user.userId;
+
+    const trip = await prisma.trip.findUnique({
+      where: { id },
+    });
+
+    if (!trip) {
+      return res.status(404).json({ error: 'Trip not found.' });
+    }
+
+    if (trip.userId !== userId) {
+      return res.status(403).json({ error: 'Only the creator can delete this trip.' });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.tripChecklist.deleteMany({ where: { tripId: id } });
+      await tx.tripNote.deleteMany({ where: { tripId: id } });
+      await tx.tripShareToken.deleteMany({ where: { tripId: id } });
+      await tx.spotVisit.deleteMany({ where: { tripId: id } });
+      await tx.tripPass.updateMany({ where: { tripId: id }, data: { tripId: null, status: 'UNATTACHED' } });
+      await tx.trip.delete({ where: { id } });
+    });
+
+    logger.info(`Trip deleted successfully: ${id} by user: ${userId}`);
+    return res.status(200).json({ success: true, message: 'Trip deleted successfully.' });
+  } catch (error) {
+    logger.error('Failed to delete trip:', error);
+    return res.status(500).json({ error: 'Failed to delete trip: ' + error.message });
+  }
+}
+
+module.exports = {
+  createTrip,
+  getTrips,
+  getTripById,
+  updateTripStatus,
+  getActiveTrip,
+  generateItinerary,
+  getDayTimeline,
+  rebuildDayTimeline,
+  upsertTripStartDetails,
   upsertTripEndDetails,
   generateInviteLink,
-  acceptInvite
+  acceptInvite,
+  publishTemplate,
+  listTemplates,
+  cloneTemplate,
+  updateTrip,
+  deleteTrip
 };

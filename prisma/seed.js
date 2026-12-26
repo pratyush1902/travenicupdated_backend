@@ -3,6 +3,9 @@ const bcrypt = require('bcrypt');
 const prisma = new PrismaClient();
 
 async function seed() {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing to run dev seed.js (which wipes data and seeds test@travenic.com) in production.');
+  }
   console.log('🌱 Seeding Travenic v2 Database (Extended Spots)...\n');
 
   // ===================== CLEAN EXISTING DATA =====================
@@ -90,19 +93,6 @@ async function seed() {
     }
   });
 
-  const cherrapunji = await prisma.destination.create({
-    data: { 
-      name: 'Cherrapunji', 
-      slug: 'cherrapunji', 
-      stateId: meghalaya.id,
-      description: 'Sohra — a land of high cliffs, deep caves, mystical living root bridges, and cascades plunging into lush valleys.',
-      heroImage: 'https://images.unsplash.com/photo-1544256221-ca467e23363f?w=1200&q=85',
-      avgDays: 3,
-      priorityScore: 9,
-      type: 'city'
-    }
-  });
-
   // ===================== TRAVEL SPOTS: JAIPUR =====================
   console.log('🏯 Adding Jaipur Spots...');
   const hawaMahal = await prisma.travelSpot.create({
@@ -114,9 +104,7 @@ async function seed() {
       destinationId: jaipur.id,
       description: 'The Palace of Winds, a high screen wall built so the women of the royal household could observe street festivals while unseen from the outside.',
       imageUrl: 'https://images.unsplash.com/photo-1599661046289-e31897846e41?w=800&q=80',
-      visitDurationMinutes: 45,
-      type: 'park',
-      tags: ['historical', 'culture', 'heritage', 'architecture']
+      visitDurationMinutes: 45
     }
   });
 
@@ -129,9 +117,7 @@ async function seed() {
       destinationId: jaipur.id,
       description: 'A majestic fort located high on a hill, known for its artistic Hindu style elements and large ramparts.',
       imageUrl: 'https://images.unsplash.com/photo-1590050752117-23a9d7fc2173?w=800&q=80',
-      visitDurationMinutes: 120,
-      type: 'viewpoint',
-      tags: ['adventure', 'trek', 'culture', 'heritage', 'scenic']
+      visitDurationMinutes: 120
     }
   });
 
@@ -144,9 +130,7 @@ async function seed() {
       destinationId: jaipur.id,
       description: 'A complex of courtyards, gardens and buildings, the City Palace is a striking blend of Rajasthani and Mughal architecture.',
       imageUrl: 'https://images.unsplash.com/photo-1602187340333-e1afeb6c3383?w=800&q=80',
-      visitDurationMinutes: 90,
-      type: 'park',
-      tags: ['culture', 'heritage', 'museum']
+      visitDurationMinutes: 90
     }
   });
 
@@ -159,9 +143,7 @@ async function seed() {
       destinationId: jaipur.id,
       description: 'A collection of nineteen architectural astronomical instruments built by the Rajput king Sawai Jai Singh II.',
       imageUrl: 'https://images.unsplash.com/photo-1587573088697-b4fa104646fe?w=800&q=80',
-      visitDurationMinutes: 60,
-      type: 'museum',
-      tags: ['museum', 'culture', 'historical']
+      visitDurationMinutes: 60
     }
   });
 
@@ -174,9 +156,7 @@ async function seed() {
       destinationId: jaipur.id,
       description: 'The ninth gate of Jaipur, a stunning and colorful monument that serves as the entrance to Jawahar Circle Garden.',
       imageUrl: 'https://images.unsplash.com/photo-1640523171359-52e008d13e8f?w=800&q=80',
-      visitDurationMinutes: 30,
-      type: 'park',
-      tags: ['leisure', 'culture', 'photography']
+      visitDurationMinutes: 30
     }
   });
 
@@ -189,9 +169,7 @@ async function seed() {
       destinationId: jaipur.id,
       description: 'The oldest museum of the state and functions as the state museum of Rajasthan, India.',
       imageUrl: 'https://images.unsplash.com/photo-1593504118029-79a0b1bc67ae?w=800&q=80',
-      visitDurationMinutes: 90,
-      type: 'museum',
-      tags: ['museum', 'culture', 'heritage']
+      visitDurationMinutes: 90
     }
   });
 
@@ -204,9 +182,7 @@ async function seed() {
       destinationId: jaipur.id,
       description: 'Nahargarh Fort stands on the edge of the Aravalli Hills, overlooking the city of Jaipur.',
       imageUrl: 'https://images.unsplash.com/photo-1650882143098-956f4d17ecce?w=800&q=80',
-      visitDurationMinutes: 120,
-      type: 'viewpoint',
-      tags: ['viewpoint', 'adventure', 'nature', 'scenic']
+      visitDurationMinutes: 120
     }
   });
 
@@ -219,9 +195,7 @@ async function seed() {
       destinationId: jaipur.id,
       description: 'A palace in the middle of the Man Sagar Lake in Jaipur city, the capital of the state of Rajasthan, India.',
       imageUrl: 'https://images.unsplash.com/photo-1599661046289-e31897846e41?w=800&q=80',
-      visitDurationMinutes: 30,
-      type: 'lake',
-      tags: ['lake', 'nature', 'leisure', 'scenic']
+      visitDurationMinutes: 30
     }
   });
 
@@ -234,11 +208,9 @@ async function seed() {
       latitude: 25.6579, 
       longitude: 91.8975, 
       destinationId: shillong.id,
-      description: 'A beautiful reservoir in the hills, popular for boating, water sports, and lakeside picnics.',
+      description: 'A reservoir in the hills 15 km north of Shillong in the state of Meghalaya, India.',
       imageUrl: 'https://images.unsplash.com/photo-1626442651478-f71f65306cc9?w=800&q=80',
-      visitDurationMinutes: 90,
-      type: 'lake',
-      tags: ['lake', 'nature', 'leisure', 'boating', 'relaxation']
+      visitDurationMinutes: 90
     }
   });
 
@@ -251,9 +223,7 @@ async function seed() {
       destinationId: shillong.id,
       description: 'A three-step crystal clear waterfall, named after an elephant-shaped rock at its foot.',
       imageUrl: 'https://images.unsplash.com/photo-1622312217621-3e0e7136cd7b?w=800&q=80',
-      visitDurationMinutes: 60,
-      type: 'waterfall',
-      tags: ['waterfall', 'nature', 'scenic']
+      visitDurationMinutes: 60
     }
   });
 
@@ -264,11 +234,9 @@ async function seed() {
       latitude: 25.5306, 
       longitude: 91.8486, 
       destinationId: shillong.id,
-      description: 'The highest point in Meghalaya, offering a breathtaking panoramic view of the entire city.',
+      description: 'The highest point in Meghalaya, offering a breathtaking panoramic view of the entire city and the Himalayas.',
       imageUrl: 'https://images.unsplash.com/photo-1544256221-ca467e23363f?w=800&q=80',
-      visitDurationMinutes: 45,
-      type: 'viewpoint',
-      tags: ['viewpoint', 'nature', 'scenic']
+      visitDurationMinutes: 45
     }
   });
 
@@ -281,9 +249,7 @@ async function seed() {
       destinationId: shillong.id,
       description: 'A horseshoe-shaped artificial lake with an ornate wooden bridge, surrounded by lush gardens.',
       imageUrl: 'https://images.unsplash.com/photo-1616453913072-46603aebf3ba?w=800&q=80',
-      visitDurationMinutes: 60,
-      type: 'lake',
-      tags: ['lake', 'park', 'leisure', 'relaxation']
+      visitDurationMinutes: 60
     }
   });
 
@@ -296,9 +262,7 @@ async function seed() {
       destinationId: shillong.id,
       description: 'A major landmark in Shillong, showcasing the rich cultural heritage of Northeast India.',
       imageUrl: 'https://images.unsplash.com/photo-1587974928442-77dc3e5dba70?w=800&q=80',
-      visitDurationMinutes: 120,
-      type: 'museum',
-      tags: ['museum', 'culture', 'heritage']
+      visitDurationMinutes: 120
     }
   });
 
@@ -311,161 +275,7 @@ async function seed() {
       destinationId: shillong.id,
       description: 'The "End of Hills," offering stunning views of deep gorges and lush green valleys.',
       imageUrl: 'https://images.unsplash.com/photo-1581412039211-13768f54c93f?w=800&q=80',
-      visitDurationMinutes: 90,
-      type: 'viewpoint',
-      tags: ['canyon', 'viewpoint', 'adventure', 'nature', 'trek', 'scenic']
-    }
-  });
-
-  const policeBazar = await prisma.travelSpot.create({
-    data: { 
-      name: 'Police Bazar', 
-      slug: 'police-bazar', 
-      latitude: 25.5700, 
-      longitude: 91.8800, 
-      destinationId: shillong.id,
-      description: 'The vibrant main shopping hub and commercial center of Shillong city.',
-      imageUrl: 'https://images.unsplash.com/photo-1587974928442-77dc3e5dba70?w=800&q=80',
-      visitDurationMinutes: 90,
-      type: 'market',
-      tags: ['market', 'culture', 'shopping', 'leisure']
-    }
-  });
-
-  const sacredForest = await prisma.travelSpot.create({
-    data: { 
-      name: 'Mawphlang Sacred Forest', 
-      slug: 'mawphlang-sacred-forest', 
-      latitude: 25.4500, 
-      longitude: 91.7500, 
-      destinationId: shillong.id,
-      description: 'An ancient, holy grove preserved for centuries by local Khasi tribal customs.',
-      imageUrl: 'https://images.unsplash.com/photo-1581412039211-13768f54c93f?w=800&q=80',
-      visitDurationMinutes: 120,
-      type: 'park',
-      tags: ['park', 'nature', 'trek', 'culture', 'heritage']
-    }
-  });
-
-  // ===================== TRAVEL SPOTS: CHERRAPUNJI =====================
-  console.log('🌧️ Adding Cherrapunji Spots...');
-  const rootBridge = await prisma.travelSpot.create({
-    data: { 
-      name: 'Double Decker Living Root Bridge', 
-      slug: 'root-bridge', 
-      latitude: 25.2500, 
-      longitude: 91.6700, 
-      destinationId: cherrapunji.id,
-      description: 'A spectacular double-decker bridge handcrafted from the living roots of rubber trees.',
-      imageUrl: 'https://images.unsplash.com/photo-1501785888041-af3ef285b470?w=800&q=80',
-      visitDurationMinutes: 240,
-      type: 'trek',
-      tags: ['trek', 'adventure', 'nature']
-    }
-  });
-
-  const nohkalikaiFalls = await prisma.travelSpot.create({
-    data: { 
-      name: 'Nohkalikai Falls', 
-      slug: 'nohkalikai-falls', 
-      latitude: 25.2700, 
-      longitude: 91.6800, 
-      destinationId: cherrapunji.id,
-      description: 'The tallest plunge waterfall in India, cascading down a dramatic cliff surrounded by dense green forest.',
-      imageUrl: 'https://images.unsplash.com/photo-1622312217621-3e0e7136cd7b?w=800&q=80',
-      visitDurationMinutes: 60,
-      type: 'waterfall',
-      tags: ['waterfall', 'nature', 'scenic']
-    }
-  });
-
-  const mawsmaiCave = await prisma.travelSpot.create({
-    data: { 
-      name: 'Mawsmai Cave', 
-      slug: 'mawsmai-cave', 
-      latitude: 25.2200, 
-      longitude: 91.7200, 
-      destinationId: cherrapunji.id,
-      description: 'A beautifully lit limestone cave featuring fascinating stalactite and stalagmite formations.',
-      imageUrl: 'https://images.unsplash.com/photo-1587573088697-b4fa104646fe?w=800&q=80',
-      visitDurationMinutes: 90,
-      type: 'cave',
-      tags: ['cave', 'adventure', 'nature']
-    }
-  });
-
-  const arwahCave = await prisma.travelSpot.create({
-    data: { 
-      name: 'Arwah Cave', 
-      slug: 'arwah-cave', 
-      latitude: 25.2800, 
-      longitude: 91.7100, 
-      destinationId: cherrapunji.id,
-      description: 'An expansive limestone cave famous for its visible pre-historic fossils, narrow passages, and water streams.',
-      imageUrl: 'https://images.unsplash.com/photo-1587573088697-b4fa104646fe?w=800&q=80',
-      visitDurationMinutes: 90,
-      type: 'cave',
-      tags: ['cave', 'adventure', 'fossils']
-    }
-  });
-
-  const ecoPark = await prisma.travelSpot.create({
-    data: { 
-      name: 'Eco Park', 
-      slug: 'eco-park', 
-      latitude: 25.2600, 
-      longitude: 91.7300, 
-      destinationId: cherrapunji.id,
-      description: 'A peaceful park on a plateau overlooking deep gorges and the vast plains of Bangladesh.',
-      imageUrl: 'https://images.unsplash.com/photo-1616453913072-46603aebf3ba?w=800&q=80',
-      visitDurationMinutes: 60,
-      type: 'park',
-      tags: ['park', 'leisure', 'nature', 'scenic']
-    }
-  });
-
-  const sevenSisters = await prisma.travelSpot.create({
-    data: { 
-      name: 'Seven Sisters Falls', 
-      slug: 'seven-sisters-falls', 
-      latitude: 25.2400, 
-      longitude: 91.7500, 
-      destinationId: cherrapunji.id,
-      description: 'A spectacular seven-segmented waterfall that plunges over steep limestone cliffs during the monsoons.',
-      imageUrl: 'https://images.unsplash.com/photo-1622312217621-3e0e7136cd7b?w=800&q=80',
-      visitDurationMinutes: 60,
-      type: 'waterfall',
-      tags: ['waterfall', 'nature', 'scenic']
-    }
-  });
-
-  const weiSawdong = await prisma.travelSpot.create({
-    data: { 
-      name: 'Wei Sawdong Falls', 
-      slug: 'wei-sawdong', 
-      latitude: 25.3100, 
-      longitude: 91.7100, 
-      destinationId: cherrapunji.id,
-      description: 'A gorgeous three-tiered waterfall known for its striking emerald-blue pool.',
-      imageUrl: 'https://images.unsplash.com/photo-1626442651478-f71f65306cc9?w=800&q=80',
-      visitDurationMinutes: 90,
-      type: 'waterfall',
-      tags: ['waterfall', 'nature', 'scenic', 'trek', 'adventure']
-    }
-  });
-
-  const gardenOfCaves = await prisma.travelSpot.create({
-    data: { 
-      name: 'Garden of Caves', 
-      slug: 'garden-of-caves', 
-      latitude: 25.3200, 
-      longitude: 91.7300, 
-      destinationId: cherrapunji.id,
-      description: 'A natural park featuring caves, cascades, seasonal waterfalls, and lush vegetation.',
-      imageUrl: 'https://images.unsplash.com/photo-1616453913072-46603aebf3ba?w=800&q=80',
-      visitDurationMinutes: 60,
-      type: 'park',
-      tags: ['park', 'nature', 'leisure']
+      visitDurationMinutes: 90
     }
   });
 

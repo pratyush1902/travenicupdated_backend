@@ -1,113 +1,81 @@
 const cron = require('node-cron');
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
-const { sendWhatsAppMessage } = require('./whatsapp.service');
-const { sendItineraryNotificationEmail } = require('../utils/email');
-const { getVirtualGuideAdvice } = require('./ai.service');
 const logger = require('../utils/logger');
+const vtm = require('./vtm.service');
+const { purgeExpiredTripLiveLocations } = require('./location.service');
 
 /**
- * Initializes the notification scheduler.
- * Scans for upcoming itinerary events every minute.
+ * VTM scheduler — three cycles, each deliberately sparse:
+ * - Block reminders every 5 min (dedupe makes repeats no-ops)
+ * - Morning brief once at 07:00
+ * - Trip lifecycle (starts-tomorrow / ends-today) at 18:00
+ * All delivery passes through the VTM anti-spam gates (dedupe, daily cap,
+ * quiet hours, channel policy) in vtm.service.js.
  */
 function initNotificationScheduler() {
-  // Run every minute
-  cron.schedule('* * * * *', async () => {
+  cron.schedule('*/5 * * * *', async () => {
     try {
-      const now = new Date();
-      const todayStr = now.toISOString().split('T')[0];
-      const currentHourMinutes = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      
-      // Calculate time 15 minutes from now
-      const futureTime = new Date(now.getTime() + 15 * 60000);
-      const futureHourMinutes = `${String(futureTime.getHours()).padStart(2, '0')}:${String(futureTime.getMinutes()).padStart(2, '0')}`;
-
-      logger.info(`[Scheduler] Scanning for events between ${currentHourMinutes} and ${futureHourMinutes}`);
-
-      // 1. Find ONGOING trips
-      const ongoingTrips = await prisma.trip.findMany({
-        where: { status: 'ONGOING' },
-        include: { 
-          user: true,
-          itineraryDays: {
-            where: { date: { gte: new Date(todayStr + 'T00:00:00Z'), lte: new Date(todayStr + 'T23:59:59Z') } },
-            include: {
-              newSlots: {
-                include: {
-                  blocks: {
-                    where: { 
-                      whatsappNotified: false,
-                      startTime: { lte: futureHourMinutes, gte: currentHourMinutes }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      });
-
-      for (const trip of ongoingTrips) {
-        const user = trip.user;
-        if (!user || !user.phone) continue;
-
-        for (const day of trip.itineraryDays) {
-          for (const slot of day.newSlots) {
-            for (const block of slot.blocks) {
-              let message = '';
-              let aiData = { advice: '', packingTip: '' };
-
-              // Fetch AI advice for spots and activities
-              if (block.blockType === 'SPOT' || block.blockType === 'ACTIVITY') {
-                try {
-                  aiData = await getVirtualGuideAdvice({
-                    spotName: block.title,
-                    spotDescription: block.description || '',
-                    travelerCount: trip.travelerCount,
-                    travelStyle: trip.travelStyle
-                  });
-                } catch (e) {
-                  logger.error('Failed to fetch AI advice for notification:', e);
-                }
-              }
-
-              if (block.blockType === 'SPOT') {
-                message = `📍 Travenic Guide: Your visit to "${block.title}" starts at ${block.startTime}. ${aiData.advice} 🎒 Don't forget: ${aiData.packingTip}`;
-              } else if (block.blockType === 'TRAVEL') {
-                message = `🚗 Travenic Guide: Time to head to your next destination. Departure scheduled at ${block.startTime}. Safe travels!`;
-              } else if (block.blockType === 'ACTIVITY') {
-                message = `🌟 Travenic Guide: Ready for "${block.title}"? Your activity starts at ${block.startTime}. ${aiData.advice} 🎒 Pack: ${aiData.packingTip}`;
-              }
-
-              if (message) {
-                // 1. Send WhatsApp
-                const waSuccess = await sendWhatsAppMessage(user.phone, message);
-                
-                // 2. Send Email
-                const emailSuccess = await sendItineraryNotificationEmail(user.email, {
-                  title: block.title,
-                  time: block.startTime,
-                  type: block.blockType,
-                  description: aiData.advice || block.description
-                });
-
-                if (waSuccess || emailSuccess) {
-                  await prisma.block.update({
-                    where: { id: block.id },
-                    data: { whatsappNotified: true }
-                  });
-                }
-              }
-            }
-          }
-        }
-      }
+      const sent = await vtm.runBlockReminders();
+      if (sent.length) logger.info(`[Scheduler] Block reminders sent: ${sent.length}`);
     } catch (error) {
-      logger.error('[Scheduler] Error in notification cycle:', error);
+      logger.error('[Scheduler] Block reminder cycle failed:', error);
     }
   });
 
-  logger.info('[Scheduler] WhatsApp Notification Scheduler started.');
+  cron.schedule('0 7 * * *', async () => {
+    try {
+      const sent = await vtm.runMorningBriefs();
+      logger.info(`[Scheduler] Morning briefs sent: ${sent.length}`);
+    } catch (error) {
+      logger.error('[Scheduler] Morning brief cycle failed:', error);
+    }
+  });
+
+  cron.schedule('0 18 * * *', async () => {
+    try {
+      const sent = await vtm.runTripLifecycle();
+      logger.info(`[Scheduler] Trip lifecycle notifications sent: ${sent.length}`);
+    } catch (error) {
+      logger.error('[Scheduler] Trip lifecycle cycle failed:', error);
+    }
+  });
+
+  cron.schedule('30 20 * * *', async () => {
+    try {
+      const sent = await vtm.runEveningWraps();
+      logger.info(`[Scheduler] Evening wraps sent: ${sent.length}`);
+    } catch (error) {
+      logger.error('[Scheduler] Evening wrap cycle failed:', error);
+    }
+  });
+
+  cron.schedule('*/15 * * * *', async () => {
+    try {
+      const sent = await vtm.runBookingAlerts();
+      if (sent.length) logger.info(`[Scheduler] Booking alerts sent: ${sent.length}`);
+    } catch (error) {
+      logger.error('[Scheduler] Booking alert cycle failed:', error);
+    }
+  });
+
+  cron.schedule('0 * * * *', async () => {
+    try {
+      const purged = await purgeExpiredTripLiveLocations();
+      if (purged > 0) logger.info(`[Scheduler] Purged ${purged} TripLiveLocation row(s) older than 24h.`);
+    } catch (error) {
+      logger.error('[Scheduler] Live location retention cleanup failed:', error);
+    }
+  });
+
+  // Also run once shortly after server startup so stale 24h+ rows do not survive restarts
+  purgeExpiredTripLiveLocations()
+    .then((purged) => {
+      if (purged > 0) logger.info(`[Scheduler] Startup purge cleared ${purged} stale TripLiveLocation row(s).`);
+    })
+    .catch((error) => {
+      logger.warn('[Scheduler] Startup live location purge failed:', error.message);
+    });
+
+  logger.info('[Scheduler] VTM notification scheduler started (reminders 5min, bookings 15min, brief 07:00, lifecycle 18:00, wrap 20:30, location retention hourly).');
 }
 
 module.exports = {
