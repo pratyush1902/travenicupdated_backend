@@ -403,6 +403,8 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
           anchor: hasValidLoc ? 'current_location' : 'named_place',
           place_name: hasValidLoc ? undefined : trip?.destination?.name,
           open_now: true,
+          userId: deps.userId || trip?.userId || null,
+          now: nowDate,
           incomingLocation: hasValidLoc ? { ...location, timestamp: nowDate.toISOString() } : undefined,
           routingTableFn,
           skipQuotaCheck: true,
@@ -824,6 +826,8 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
           anchor: hasValidLoc ? 'current_location' : 'named_place',
           place_name: hasValidLoc ? undefined : trip.destination?.name,
           open_now: true,
+          userId: deps.userId || trip.userId || null,
+          now: nowDate,
           incomingLocation: hasValidLoc ? { ...location, timestamp: nowDate.toISOString() } : undefined,
           ctx: {
             trip,

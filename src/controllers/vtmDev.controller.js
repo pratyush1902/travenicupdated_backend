@@ -3,6 +3,54 @@ const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
 const { validateLocationPayload, upsertTripLiveLocation, deleteUserLocations } = require('../services/location.service');
 const { getDestinationTimezone } = require('../utils/destinationTimezone');
 
+function getHmInTimezone(date, timeZone) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: timeZone || 'Asia/Kolkata',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+    }).formatToParts(date);
+    const h = parts.find((p) => p.type === 'hour')?.value || '09';
+    const m = parts.find((p) => p.type === 'minute')?.value || '15';
+    return `${h === '24' ? '00' : h}:${m}`;
+  } catch {
+    return '09:15';
+  }
+}
+
+/**
+ * In DEMO_MODE on demo trips only, mark stops whose scheduled window ended
+ * strictly before the simulated preset time as visited so running_late,
+ * free_time, and on_track evaluate the right target stop cleanly.
+ */
+async function syncDemoSimulatorVisits(userId, trip, presetName, simDate, timeZone) {
+  if (!trip?.isDemo || !userId || !trip?.id) return;
+  const currentHm = getHmInTimezone(simDate, timeZone);
+  const currentMin = parseHmToMin(currentHm);
+  const day1 = (trip.itineraryDays || [])[0];
+  const orderedBlocks = (day1?.newSlots || []).flatMap((s) => s.blocks || []);
+
+  await prisma.spotVisit.deleteMany({ where: { userId, tripId: trip.id } }).catch(() => {});
+
+  // At Stop / Off Route at trip start keeps all stops unvisited
+  if (presetName === 'at_stop' || presetName === 'off_route' || currentMin === null) return;
+
+  const toMarkSpotIds = [];
+  for (const blk of orderedBlocks) {
+    if (blk.blockType === 'TRAVEL' || blk.blockType === 'FREE_TIME' || !blk.spotId) continue;
+    const endMin = parseHmToMin(blk.endTime);
+    if (endMin !== null && endMin <= currentMin) {
+      toMarkSpotIds.push(blk.spotId);
+    }
+  }
+  for (const spotId of [...new Set(toMarkSpotIds)]) {
+    await prisma.spotVisit.create({
+      data: { userId, tripId: trip.id, spotId, visitedAt: simDate },
+    }).catch(() => {});
+  }
+}
+
 function localDateStr(date = new Date()) {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -278,7 +326,10 @@ async function applySimulatedState(req, res) {
       return res.status(400).json({ error: validation.error });
     }
 
-    // Store owner location for active trip in dev simulator
+    // Store owner location + sync demo checkpoint visits for active demo trip
+    if (trip && trip.isDemo && preset) {
+      await syncDemoSimulatorVisits(userId, trip, preset, finalNow, presetBundle.timeZone);
+    }
     if (trip && trip.userId === userId) {
       await upsertTripLiveLocation({
         userId,

@@ -564,6 +564,7 @@ async function resolveSearchAnchor({
   fallbackStopId = null,
   fallbackAreaName = null,
   clientPlatform = null,
+  now = new Date(),
   geocodeFn = geocodePlaceName,
 } = {}) {
   const normalizedAnchor = VALID_ANCHORS.has(anchor) ? anchor : 'current_location';
@@ -769,7 +770,7 @@ async function resolveSearchAnchor({
 
   // Fresh validated location on current request
   if (incomingLocation) {
-    const validation = validateLocationPayload(incomingLocation);
+    const validation = validateLocationPayload(incomingLocation, { now });
     if (!validation.valid) {
       return {
         resolved: false,
@@ -1319,6 +1320,7 @@ async function executeNearbySearch({
     fallbackStopId,
     fallbackAreaName,
     clientPlatform,
+    now,
     geocodeFn,
   });
 
