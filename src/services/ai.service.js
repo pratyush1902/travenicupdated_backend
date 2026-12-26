@@ -1214,6 +1214,7 @@ async function executeConciergeTool(prisma, toolName, args, context = {}) {
 
     const where = {
       isActive: true,
+      verifiedAt: { not: null },
       ...(validCategory ? { category: validCategory } : {}),
     };
     if (destinationName) {

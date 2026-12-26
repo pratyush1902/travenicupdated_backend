@@ -524,10 +524,21 @@ async function run() {
       assert.strictEqual(createRes.body.verifiedAt, null);
       assert.deepStrictEqual(createRes.body.openingHours, { mon: '08:00-22:00', tue: '08:00-22:00' });
 
+      // Traveller-facing ExclusiveListing endpoints must exclude unverified listings
+      const exclHiddenCount = await prisma.exclusiveListing.count({
+        where: { id: createRes.body.id, isActive: true, verifiedAt: { not: null } },
+      });
+      assert.strictEqual(exclHiddenCount, 0, 'Unverified ExclusiveListing must stay hidden from travellers');
+
       const verRes = makeRes();
       await verifyExclusiveListing({ params: { id: createRes.body.id } }, verRes);
       assert.strictEqual(verRes.statusCode, 200);
       assert.ok(verRes.body.verifiedAt);
+
+      const exclVisibleCount = await prisma.exclusiveListing.count({
+        where: { id: createRes.body.id, isActive: true, verifiedAt: { not: null } },
+      });
+      assert.strictEqual(exclVisibleCount, 1, 'Verified ExclusiveListing must become visible to travellers');
 
       const updRes = makeRes();
       await updateExclusiveListing(
