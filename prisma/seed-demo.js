@@ -1,9 +1,10 @@
 /**
- * Idempotent Demo Data Seeder & Cleaner (Part 2)
+ * Idempotent Demo Data Seeder & Cleaner (Part 2 + Part C Walkable Coords)
  *
  * Usage:
- *   node prisma/seed-demo.js          # Seeds DEMO - Sunridge Valley + sample today trip
- *   node prisma/seed-demo.js --clean  # Deletes ALL demo records cleanly (leaves real data intact)
+ *   node prisma/seed-demo.js                                  # Seeds default DEMO - Sunridge Valley
+ *   node prisma/seed-demo.js --lat=28.6139 --lng=77.2090      # Seeds walkable stops centered around office coords
+ *   node prisma/seed-demo.js --clean                          # Deletes ALL demo records & demo@travenic.com cleanly
  *
  * Safety:
  *   Refuses to seed when NODE_ENV === 'production'.
@@ -14,6 +15,42 @@ const prisma = require('../src/config/database');
 
 const DEMO_PREFIX = 'DEMO - ';
 const DEMO_USER_EMAIL = 'demo@travenic.com';
+const DEFAULT_DEMO_LAT = 27.3314;
+const DEFAULT_DEMO_LNG = 88.6138;
+
+function resolveAnchorCoordinates(options = {}) {
+  const hasLat = options.lat !== undefined && options.lat !== null && options.lat !== '';
+  const hasLng = options.lng !== undefined && options.lng !== null && options.lng !== '';
+
+  if (!hasLat && !hasLng) {
+    return { lat: DEFAULT_DEMO_LAT, lng: DEFAULT_DEMO_LNG, customWalkable: false };
+  }
+  if (!hasLat || !hasLng) {
+    throw new Error('Provide both --lat and --lng together when seeding custom demo coordinates.');
+  }
+
+  const lat = Number(options.lat);
+  const lng = Number(options.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    throw new Error('Invalid coordinates: lat must be between -90 and 90, lng between -180 and 180.');
+  }
+  if (lat === 0 && lng === 0) {
+    throw new Error('Impossible coordinates (0, 0) cannot be used for demo seeding.');
+  }
+  return { lat, lng, customWalkable: true };
+}
+
+function parseCliFlag(args, flagName) {
+  const eqPrefix = `--${flagName}=`;
+  const eqArg = args.find((a) => a.startsWith(eqPrefix));
+  if (eqArg) return eqArg.slice(eqPrefix.length).trim();
+
+  const idx = args.indexOf(`--${flagName}`);
+  if (idx !== -1 && idx + 1 < args.length) {
+    return String(args[idx + 1]).trim();
+  }
+  return undefined;
+}
 
 function isTodayUtcBounds(baseDate = new Date()) {
   const today = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
@@ -24,16 +61,45 @@ function isTodayUtcBounds(baseDate = new Date()) {
 
 async function deleteDemoData(db = prisma) {
   const demoUsers = await db.user.findMany({
-    where: { OR: [{ isDemo: true }, { email: DEMO_USER_EMAIL }] },
+    where: {
+      OR: [
+        { isDemo: true },
+        { email: { equals: DEMO_USER_EMAIL, mode: 'insensitive' } },
+      ],
+    },
     select: { id: true },
   });
   const demoUserIds = demoUsers.map((u) => u.id);
 
   const demoTrips = await db.trip.findMany({
-    where: { OR: [{ isDemo: true }, { title: { startsWith: DEMO_PREFIX } }] },
+    where: {
+      OR: [
+        { isDemo: true },
+        { title: { startsWith: DEMO_PREFIX } },
+        ...(demoUserIds.length ? [{ userId: { in: demoUserIds } }] : []),
+      ],
+    },
     select: { id: true },
   });
   const demoTripIds = demoTrips.map((t) => t.id);
+
+  if (demoUserIds.length) {
+    await db.devicePushToken.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.tripLiveLocation.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.vtmPlanSnapshot.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.notification.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.analyticsEvent.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.spotVisit.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.spotReview.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.tripPass.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.booking.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.payment.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.expense.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.cartItem.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.tripNote.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.tripMember.deleteMany({ where: { userId: { in: demoUserIds } } });
+    await db.travelerDNAProfile.deleteMany({ where: { userId: { in: demoUserIds } } });
+  }
 
   const deletedTrips = await db.trip.deleteMany({
     where: {
@@ -43,11 +109,6 @@ async function deleteDemoData(db = prisma) {
       ],
     },
   });
-
-  if (demoUserIds.length) {
-    await db.notification.deleteMany({ where: { userId: { in: demoUserIds } } });
-    await db.analyticsEvent.deleteMany({ where: { userId: { in: demoUserIds } } });
-  }
 
   const deletedPlaces = await db.place.deleteMany({
     where: { OR: [{ isDemo: true }, { name: { startsWith: DEMO_PREFIX } }] },
@@ -71,7 +132,12 @@ async function deleteDemoData(db = prisma) {
     where: { OR: [{ isDemo: true }, { name: { startsWith: DEMO_PREFIX } }, { code: 'DM' }] },
   });
   const deletedUsers = await db.user.deleteMany({
-    where: { OR: [{ isDemo: true }, { email: DEMO_USER_EMAIL }] },
+    where: {
+      OR: [
+        { isDemo: true },
+        { email: { equals: DEMO_USER_EMAIL, mode: 'insensitive' } },
+      ],
+    },
   });
 
   return {
@@ -92,8 +158,16 @@ async function seedDemoData(options = {}) {
     throw new Error('Refusing to seed demo data when NODE_ENV === production.');
   }
 
+  const anchor = resolveAnchorCoordinates(options);
   const db = options.prisma || prisma;
   await deleteDemoData(db);
+
+  // Offsets ~480-580m between itinerary stops when centered around user's office (--lat/--lng)
+  // so 200m stop geofences stay non-overlapping while remaining comfortable 5-7 min walks.
+  const pt = (defaultLat, defaultLng, walkDLat, walkDLng) =>
+    anchor.customWalkable
+      ? { latitude: Number((anchor.lat + walkDLat).toFixed(6)), longitude: Number((anchor.lng + walkDLng).toFixed(6)) }
+      : { latitude: defaultLat, longitude: defaultLng };
 
   const now = options.now ? new Date(options.now) : new Date();
   const { today, tomorrow, utcDay } = isTodayUtcBounds(now);
@@ -155,15 +229,22 @@ async function seedDemoData(options = {}) {
     },
   });
 
-  // Coordinates centered around ~ (27.3314, 88.6138)
+  // Coordinates centered around anchor (default Gangtok or user's --lat/--lng office point)
+  const fortCoords = pt(27.3314, 88.6138, 0, 0);
+  const viewpointCoords = pt(27.3450, 88.6250, 0.0046, 0.0018);
+  const marketCoords = pt(27.3220, 88.6050, -0.0046, 0.0016);
+  const nightCoords = pt(27.3330, 88.6160, 0.0012, -0.0050);
+  const museumCoords = pt(27.3280, 88.6120, -0.0032, -0.0034);
+  const watchtowerCoords = pt(27.3380, 88.6190, 0.0052, -0.0022);
+
   const fortSpot = await db.travelSpot.create({
     data: {
       name: 'DEMO - Heritage Fort',
       slug: 'demo-heritage-fort',
       description: 'DEMO - Hilltop 17th-century sandstone fort overlooking Sunridge Valley.',
       type: 'heritage' === 'heritage' ? 'temple' : 'temple',
-      latitude: 27.3314,
-      longitude: 88.6138,
+      latitude: fortCoords.latitude,
+      longitude: fortCoords.longitude,
       visitDurationMinutes: 90,
       recommendedVisitSlot: 'morning',
       openingTime: '09:00',
@@ -184,8 +265,8 @@ async function seedDemoData(options = {}) {
       slug: 'demo-cloudtop-viewpoint',
       description: 'DEMO - Scenic ridge lookout for sunrise and valley mist.',
       type: 'viewpoint',
-      latitude: 27.3450,
-      longitude: 88.6250,
+      latitude: viewpointCoords.latitude,
+      longitude: viewpointCoords.longitude,
       visitDurationMinutes: 60,
       recommendedVisitSlot: 'morning',
       openingTime: '06:00',
@@ -205,8 +286,8 @@ async function seedDemoData(options = {}) {
       slug: 'demo-riverside-market',
       description: 'DEMO - Pedestrian promenade with handloom stalls and local food.',
       type: 'market',
-      latitude: 27.3220,
-      longitude: 88.6050,
+      latitude: marketCoords.latitude,
+      longitude: marketCoords.longitude,
       visitDurationMinutes: 75,
       recommendedVisitSlot: 'afternoon',
       openingTime: '10:00',
@@ -226,8 +307,8 @@ async function seedDemoData(options = {}) {
       slug: 'demo-night-bazaar-plaza',
       description: 'DEMO - Illuminated evening cultural square open past midnight.',
       type: 'market',
-      latitude: 27.3330,
-      longitude: 88.6160,
+      latitude: nightCoords.latitude,
+      longitude: nightCoords.longitude,
       visitDurationMinutes: 60,
       recommendedVisitSlot: 'evening',
       openingTime: '18:00',
@@ -256,8 +337,8 @@ async function seedDemoData(options = {}) {
       slug: 'demo-valley-museum',
       description: 'DEMO - Indoor folk art and natural history gallery (great backup when raining or late).',
       type: 'museum',
-      latitude: 27.3280,
-      longitude: 88.6120,
+      latitude: museumCoords.latitude,
+      longitude: museumCoords.longitude,
       visitDurationMinutes: 60,
       recommendedVisitSlot: 'afternoon',
       openingTime: '09:30',
@@ -277,8 +358,8 @@ async function seedDemoData(options = {}) {
       slug: 'demo-old-watchtower',
       description: 'DEMO - Open ridge ruin without formal gate timings.',
       type: 'viewpoint',
-      latitude: 27.3380,
-      longitude: 88.6190,
+      latitude: watchtowerCoords.latitude,
+      longitude: watchtowerCoords.longitude,
       visitDurationMinutes: 45,
       recommendedVisitSlot: 'anytime',
       openingTime: null,
@@ -322,8 +403,7 @@ async function seedDemoData(options = {}) {
         category: 'food',
         destinationId: demoDestination.id,
         zoneId: centralZone.id,
-        latitude: 27.3322,
-        longitude: 88.6145,
+        ...pt(27.3322, 88.6145, 0.0012, 0.0009),
         address: 'DEMO - Central Plaza Lane 2',
         phone: '+91-90000-11111',
         openingHours: fullWeekHours('08:00-23:00'),
@@ -340,8 +420,7 @@ async function seedDemoData(options = {}) {
         category: 'food',
         destinationId: demoDestination.id,
         zoneId: centralZone.id,
-        latitude: 27.3328,
-        longitude: 88.6152,
+        ...pt(27.3328, 88.6152, 0.0018, -0.0012),
         address: 'DEMO - Bazaar Gate West',
         phone: '+91-90000-22222',
         openingHours: fullWeekHours('18:00-02:00'),
@@ -358,8 +437,7 @@ async function seedDemoData(options = {}) {
         category: 'food',
         destinationId: demoDestination.id,
         zoneId: centralZone.id,
-        latitude: 27.3435,
-        longitude: 88.6240,
+        ...pt(27.3435, 88.6240, 0.0038, 0.0014),
         address: 'DEMO - Viewpoint Steps',
         openingHours: null,
         open24Hours: false,
@@ -375,8 +453,7 @@ async function seedDemoData(options = {}) {
         category: 'atm',
         destinationId: demoDestination.id,
         zoneId: centralZone.id,
-        latitude: 27.3318,
-        longitude: 88.6140,
+        ...pt(27.3318, 88.6140, -0.0009, 0.0011),
         address: 'DEMO - Mall Chowk',
         open24Hours: true,
         source: 'demo_seed',
@@ -389,8 +466,7 @@ async function seedDemoData(options = {}) {
         category: 'hospital',
         destinationId: demoDestination.id,
         zoneId: centralZone.id,
-        latitude: 27.3290,
-        longitude: 88.6115,
+        ...pt(27.3290, 88.6115, -0.0022, -0.0018),
         address: 'DEMO - Hospital Hill Road',
         phone: '112',
         open24Hours: true,
@@ -404,8 +480,7 @@ async function seedDemoData(options = {}) {
         category: 'pharmacy',
         destinationId: demoDestination.id,
         zoneId: centralZone.id,
-        latitude: 27.3305,
-        longitude: 88.6130,
+        ...pt(27.3305, 88.6130, -0.0011, -0.0009),
         address: 'DEMO - Station Crossing',
         phone: '+91-90000-33333',
         open24Hours: true,
@@ -419,8 +494,7 @@ async function seedDemoData(options = {}) {
         category: 'fuel',
         destinationId: demoDestination.id,
         zoneId: riversideZone.id,
-        latitude: 27.3250,
-        longitude: 88.6090,
+        ...pt(27.3250, 88.6090, -0.0034, 0.0024),
         address: 'DEMO - NH Bypass',
         openingHours: fullWeekHours('06:00-23:00'),
         open24Hours: false,
@@ -434,8 +508,7 @@ async function seedDemoData(options = {}) {
         category: 'toilet',
         destinationId: demoDestination.id,
         zoneId: centralZone.id,
-        latitude: 27.3319,
-        longitude: 88.6143,
+        ...pt(27.3319, 88.6143, 0.0008, 0.0007),
         address: 'DEMO - Central Bus Bay',
         openingHours: fullWeekHours('06:00-22:00'),
         open24Hours: false,
@@ -447,6 +520,7 @@ async function seedDemoData(options = {}) {
     ],
   });
 
+  const bistroCoords = pt(27.3316, 88.6142, 0.0006, -0.0007);
   const demoExclusive = await db.exclusiveListing.create({
     data: {
       id: `demo-excl-${demoDestination.id.slice(0, 8)}`,
@@ -455,8 +529,8 @@ async function seedDemoData(options = {}) {
       destinationId: demoDestination.id,
       shortDescription: 'DEMO - Rooftop terrace overlooking Heritage Fort.',
       address: 'DEMO - Upper Plaza 12',
-      latitude: 27.3316,
-      longitude: 88.6142,
+      latitude: bistroCoords.latitude,
+      longitude: bistroCoords.longitude,
       openingHours: fullWeekHours('08:00-22:30'),
       open24Hours: false,
       price: '₹350',
@@ -647,6 +721,7 @@ async function seedDemoData(options = {}) {
 
   return {
     demoUser: { id: demoUser.id, email: DEMO_USER_EMAIL },
+    anchorCoordinates: { lat: anchor.lat, lng: anchor.lng, customWalkable: anchor.customWalkable },
     demoStateId: demoState.id,
     demoDestinationId: demoDestination.id,
     demoTripId: demoTrip.id,
@@ -664,16 +739,17 @@ async function seedDemoData(options = {}) {
 if (require.main === module) {
   const args = process.argv.slice(2);
   const isClean = args.includes('--clean') || args.includes('clean');
-  const userArg = args.find((a) => a.startsWith('--user='));
-  const attachEmail = userArg ? userArg.slice('--user='.length).trim() : null;
+  const attachEmail = parseCliFlag(args, 'user') || null;
+  const lat = parseCliFlag(args, 'lat');
+  const lng = parseCliFlag(args, 'lng');
 
   (async () => {
     try {
       if (isClean) {
         const res = await deleteDemoData();
-        console.log('Deleted all demo data cleanly:', JSON.stringify(res, null, 2));
+        console.log('Deleted all demo data and demo@travenic.com cleanly:', JSON.stringify(res, null, 2));
       } else {
-        const res = await seedDemoData({ attachEmail });
+        const res = await seedDemoData({ attachEmail, lat, lng });
         console.log('Seeded demo data cleanly (enable DEMO_MODE=true in dev to view):', JSON.stringify(res, null, 2));
       }
       await prisma.$disconnect();

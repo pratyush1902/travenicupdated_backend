@@ -196,7 +196,34 @@ async function run() {
       assert.strictEqual(customRes.body.simulatedLocation.lat, 27.335);
     });
 
-    await test('deleteDemoData removes all demo records while preserving existing real data', async () => {
+    await test('seedDemoData supports custom --lat/--lng office coordinates with walkable stops and rejects (0,0)', async () => {
+      process.env.NODE_ENV = 'development';
+      await assert.rejects(() => seedDemoData({ lat: 0, lng: 0 }), /Impossible coordinates/);
+      await assert.rejects(() => seedDemoData({ lat: 28.6139 }), /Provide both --lat and --lng/);
+
+      const officeLat = 28.6139;
+      const officeLng = 77.2090;
+      const seeded = await seedDemoData({ lat: officeLat, lng: officeLng });
+      assert.strictEqual(seeded.anchorCoordinates.lat, officeLat);
+      assert.strictEqual(seeded.anchorCoordinates.lng, officeLng);
+      assert.strictEqual(seeded.anchorCoordinates.customWalkable, true);
+
+      const customSpots = await prisma.travelSpot.findMany({ where: { destinationId: seeded.demoDestinationId } });
+      assert.strictEqual(customSpots.length, 6);
+      for (const sp of customSpots) {
+        assert.ok(Math.abs(sp.latitude - officeLat) <= 0.01, `Spot too far from office lat: ${sp.name}`);
+        assert.ok(Math.abs(sp.longitude - officeLng) <= 0.01, `Spot too far from office lng: ${sp.name}`);
+      }
+    });
+
+    await test('deleteDemoData removes all demo records AND demo@travenic.com (even with push tokens) while preserving real data', async () => {
+      const demoUser = await prisma.user.findUnique({ where: { email: DEMO_USER_EMAIL } });
+      assert.ok(demoUser);
+      await prisma.devicePushToken.create({
+        data: { userId: demoUser.id, token: `ExponentPushToken[demo-clean-${Date.now()}]`, platform: 'android' },
+      });
+      await prisma.user.update({ where: { id: demoUser.id }, data: { isDemo: false } });
+
       const realSpotsBefore = await prisma.travelSpot.count({ where: { isDemo: false } });
       await deleteDemoData();
       const realSpotsAfter = await prisma.travelSpot.count({ where: { isDemo: false } });
@@ -209,9 +236,9 @@ async function run() {
         (await prisma.travelSpot.count({ where: { isDemo: true } })) +
         (await prisma.exclusiveListing.count({ where: { isDemo: true } })) +
         (await prisma.trip.count({ where: { isDemo: true } })) +
-        (await prisma.user.count({ where: { isDemo: true } }));
+        (await prisma.user.count({ where: { OR: [{ isDemo: true }, { email: DEMO_USER_EMAIL }] } }));
 
-      assert.strictEqual(remainingDemoCount, 0, 'Every demo record must be deleted');
+      assert.strictEqual(remainingDemoCount, 0, 'Every demo record including demo@travenic.com must be deleted');
     });
   } finally {
     process.env.NODE_ENV = origNodeEnv;
