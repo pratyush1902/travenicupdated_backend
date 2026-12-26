@@ -66,6 +66,31 @@ function ensureDevelopment(res) {
   return true;
 }
 
+async function ensureDemoAccount(req, res) {
+  if (!ensureDevelopment(res)) return null;
+  if (!VTM_LIVE_CONFIG.isDemoModeEnabled()) {
+    res.status(404).json({ error: 'Simulator is disabled when DEMO_MODE is off.' });
+    return null;
+  }
+  const userId = req.user?.userId;
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return null;
+  }
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, email: true, isDemo: true },
+  });
+  const isDemoAccount = Boolean(
+    user && (user.isDemo === true || String(user.email || '').toLowerCase() === 'demo@travenic.com')
+  );
+  if (!isDemoAccount) {
+    res.status(403).json({ error: 'Simulator endpoints are restricted to the demo account.' });
+    return null;
+  }
+  return user;
+}
+
 function buildIsoForTimeInTimezone(hhmm, timeZone, baseDate = new Date()) {
   const parts = String(hhmm || '10:00').split(':').map(Number);
   const targetH = Number.isFinite(parts[0]) ? parts[0] : 10;
@@ -117,8 +142,8 @@ function minToHm(totalMin) {
 
 async function resolveSimulatorTrip(userId, tripId) {
   const whereBase = tripId
-    ? { id: tripId, ...VTM_LIVE_CONFIG.getDemoFilter(), OR: [{ userId }, { members: { some: { userId } } }] }
-    : { ...VTM_LIVE_CONFIG.getDemoFilter(), OR: [{ userId }, { members: { some: { userId } } }], status: 'ONGOING' };
+    ? { id: tripId, isDemo: true, ...VTM_LIVE_CONFIG.getDemoFilter(), OR: [{ userId }, { members: { some: { userId } } }] }
+    : { isDemo: true, ...VTM_LIVE_CONFIG.getDemoFilter(), OR: [{ userId }, { members: { some: { userId } } }], status: 'ONGOING' };
 
   const trip = await prisma.trip.findFirst({
     where: whereBase,
@@ -263,7 +288,8 @@ function buildPresetsForTrip(trip, baseNow = new Date()) {
 }
 
 async function getSimulatorPresets(req, res) {
-  if (!ensureDevelopment(res)) return;
+  const demoUser = await ensureDemoAccount(req, res);
+  if (!demoUser) return;
   try {
     const userId = req.user.userId;
     const trip = await resolveSimulatorTrip(userId, req.query?.tripId ? String(req.query.tripId) : null);
@@ -280,7 +306,8 @@ async function getSimulatorPresets(req, res) {
 }
 
 async function applySimulatedState(req, res) {
-  if (!ensureDevelopment(res)) return;
+  const demoUser = await ensureDemoAccount(req, res);
+  if (!demoUser) return;
   try {
     const userId = req.user.userId;
     const {

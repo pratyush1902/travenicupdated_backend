@@ -12,7 +12,7 @@ const {
 } = require('../controllers/vtmLocation.controller');
 const { searchNearbyMore, confirmAddNearbyToPlan } = require('../controllers/vtmNearby.controller');
 const { evaluateLive, applyLive, skipLive, undoLive, visitCheckInLive, getAppStatus, registerAppNotifyInterest, trackBrowserBannerEvent } = require('../controllers/vtmLive.controller');
-const { handleGeofenceEvent } = require('../controllers/vtmGeofence.controller');
+const { handleGeofenceEvent, getDebugStatus } = require('../controllers/vtmGeofence.controller');
 
 // Public app release flag for web browser banner
 router.get('/app-config', getAppStatus);
@@ -40,6 +40,7 @@ router.post('/live/skip', skipLive);
 router.post('/live/undo', undoLive);
 router.post('/live/visit-checkin', visitCheckInLive);
 router.post('/live/geofence-event', handleGeofenceEvent);
+router.get('/live/debug-status', getDebugStatus);
 
 // Travel Manager assistant — grounded chat about the active trip
 router.post('/chat', aiBurstLimiter, chat);

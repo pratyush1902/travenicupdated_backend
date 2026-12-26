@@ -1,23 +1,31 @@
 const express = require('express');
 const router = express.Router();
-const { register, login, logout, getMe, verifyEmail, resendVerification } = require('../controllers/auth.controller');
+const { register, login, logout, getMe, sendOtp, verifyOtp } = require('../controllers/auth.controller');
 const { googleAuth } = require('../controllers/google-auth.controller');
 const authMiddleware = require('../middleware/auth.middleware');
 
+const {
+  authLoginLimiter,
+  authLoginEmailLimiter,
+  authRegisterLimiter,
+  otpSendLimiter,
+  otpVerifyLimiter,
+} = require('../middleware/rateLimit.middleware');
+
 // POST /auth/register
-router.post('/register', register);
+router.post('/register', authRegisterLimiter, register);
 
 // POST /auth/login
-router.post('/login', login);
+router.post('/login', authLoginLimiter, authLoginEmailLimiter, login);
 
-// POST /auth/verify-email
-router.post('/verify-email', verifyEmail);
+// POST /auth/send-otp
+router.post('/send-otp', otpSendLimiter, sendOtp);
 
-// POST /auth/resend-verification
-router.post('/resend-verification', resendVerification);
+// POST /auth/verify-otp
+router.post('/verify-otp', otpVerifyLimiter, verifyOtp);
 
 // POST /auth/google
-router.post('/google', googleAuth);
+router.post('/google', authLoginLimiter, googleAuth);
 
 // POST /auth/logout
 router.post('/logout', logout);

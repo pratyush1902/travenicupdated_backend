@@ -7,7 +7,7 @@ const logger = require('../utils/logger');
 const { safeGet, safeSet, safeDel } = require('../config/redis');
 const { sendOtpEmail } = require('../utils/email');
 const { getUserEntitlementSummary } = require('../services/entitlement.service');
-const { removeDevicePushToken, removeAllUserPushTokens } = require('../services/push.service');
+const { removeDevicePushToken } = require('../services/push.service');
 
 const COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -168,11 +168,14 @@ async function logout(req, res) {
       try {
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
         if (decoded?.userId) {
-          const pushToken = req.body?.pushToken;
-          if (pushToken) {
-            await removeDevicePushToken({ userId: decoded.userId, token: pushToken });
-          } else {
-            await removeAllUserPushTokens(decoded.userId);
+          const pushToken = req.body?.pushToken || null;
+          const deviceId = req.body?.deviceId || null;
+          if (pushToken || deviceId) {
+            await removeDevicePushToken({
+              userId: decoded.userId,
+              token: pushToken,
+              deviceId,
+            });
           }
           await prisma.tripLiveLocation.deleteMany({
             where: { userId: decoded.userId },

@@ -1,4 +1,23 @@
-require('dotenv').config();
+const path = require('path');
+const envPath = process.env.ENV_FILE
+  ? path.resolve(process.cwd(), process.env.ENV_FILE)
+  : path.resolve(process.cwd(), '.env');
+require('dotenv').config({ path: envPath });
+
+// Refuse to boot a tunnel/test server instance if connected to travenic_db
+function getSafeDbName(dbUrl) {
+  try {
+    return new URL(dbUrl).pathname.replace(/^\/+/, '') || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+const activeDbName = getSafeDbName(process.env.DATABASE_URL);
+if ((process.env.VTM_TEST_TUNNEL === 'true' || process.env.ENV_FILE === '.env.test') && activeDbName === 'travenic_db') {
+  console.error('FATAL STARTUP ERROR: Tunnel/test server must NEVER connect to travenic_db. Point DATABASE_URL to travenic_test.');
+  process.exit(1);
+}
 
 const express = require('express');
 const cors = require('cors');
@@ -19,8 +38,10 @@ try {
   process.exit(1);
 }
 
-// Sync admin account on startup
-syncAdminAccount();
+// Sync admin account on startup (skipped for isolated tunnel test DB)
+if (process.env.VTM_TEST_TUNNEL !== 'true') {
+  syncAdminAccount();
+}
 
 // Auto-complete any ONGOING trips whose end date has already passed
 syncExpiredTrips();
@@ -73,6 +94,7 @@ const cartRoutes = require('./routes/cart.routes');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+app.set('trust proxy', 1);
 
 // --------------- Security & Middleware ---------------
 app.disable('x-powered-by');
@@ -233,7 +255,7 @@ process.on('SIGTERM', async () => {
 
 // --------------- Start Server ---------------
 const server = app.listen(PORT, () => {
-  logger.info(`🚀 Travenic server running on http://localhost:${PORT}`);
+  logger.info(`🚀 Travenic server running on http://localhost:${PORT} (db=${activeDbName})`);
 });
 
 server.on('error', (err) => {

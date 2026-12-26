@@ -73,6 +73,46 @@ const VTM_LIVE_CONFIG = {
   // App release gate
   appPublished: parseBoolEnv('APP_PUBLISHED', false),
 
+  /**
+   * Returns effective daily limits for notifications and unprompted live alerts.
+   * Production ALWAYS enforces unpromptedMessagesPerDay = 3 and ignores test overrides.
+   */
+  getDailyNotificationLimits({ isDemoAccount = false, demoAlertLimitOverride = null } = {}) {
+    const baseLive = 3; // Locked production cap: VTM_LIVE_CONFIG.unpromptedMessagesPerDay
+    const baseTotal = 6;
+    if (process.env.NODE_ENV === 'production' || !parseBoolEnv('DEMO_MODE', false)) {
+      return {
+        liveAlertsDailyCap: baseLive,
+        dailyCap: baseTotal,
+      };
+    }
+
+    if (!isDemoAccount) {
+      return {
+        liveAlertsDailyCap: baseLive,
+        dailyCap: baseTotal,
+      };
+    }
+
+    const envOverride = parseIntEnv('DEMO_LIVE_ALERT_LIMIT', null);
+    const rawLimit = demoAlertLimitOverride !== null && demoAlertLimitOverride !== undefined
+      ? Number.parseInt(demoAlertLimitOverride, 10)
+      : envOverride;
+
+    if (Number.isFinite(rawLimit) && rawLimit > 0) {
+      const clampedLive = Math.min(Math.max(rawLimit, 1), 50);
+      return {
+        liveAlertsDailyCap: clampedLive,
+        dailyCap: Math.max(baseTotal, clampedLive + 3),
+      };
+    }
+
+    return {
+      liveAlertsDailyCap: baseLive,
+      dailyCap: baseTotal,
+    };
+  },
+
   // Demo mode & dev simulator helpers
   isDemoModeEnabled() {
     return parseBoolEnv('DEMO_MODE', false);

@@ -13,7 +13,7 @@ const pushService = require('../services/push.service');
 const vtmService = require('../services/vtm.service');
 const { triggerLiveAlertFromGeofence } = require('../services/vtmGeofence.service');
 const { registerPushToken, unregisterPushToken } = require('../controllers/pushToken.controller');
-const { handleGeofenceEvent } = require('../controllers/vtmGeofence.controller');
+const { handleGeofenceEvent, getDebugStatus } = require('../controllers/vtmGeofence.controller');
 const { logout } = require('../controllers/auth.controller');
 const { getTodayTimeline } = require('../controllers/itinerary.controller');
 const { setLocationConsent, upsertTripLiveLocation } = require('../services/location.service');
@@ -201,52 +201,75 @@ async function main() {
       },
     });
 
-    // 1. DevicePushToken CRUD + ownership transfer + logout deletion
-    await test('1. DevicePushToken registers, transfers ownership, and removes on logout', async () => {
-      const tokenStr = `ExponentPushToken[partb-${suffix}]`;
-      const regRes = makeRes();
+    // 1. DevicePushToken registers, transfers ownership, and logout removes ONLY that device's token
+    await test('1. DevicePushToken registers, transfers ownership, and logout deletes ONLY that device token', async () => {
+      const tokenA = `ExponentPushToken[partb-A-${suffix}]`;
+      const tokenB = `ExponentPushToken[partb-B-${suffix}]`;
+      const regResA = makeRes();
       await registerPushToken(
-        { user: { userId: paidUser.id }, body: { token: tokenStr, platform: 'android', deviceId: 'pixel-test' } },
-        regRes
+        { user: { userId: paidUser.id }, body: { token: tokenA, platform: 'android', deviceId: 'dev-A' } },
+        regResA
       );
-      assert.strictEqual(regRes.statusCode, 200);
-      assert.strictEqual(regRes.body.saved, true);
+      assert.strictEqual(regResA.statusCode, 200);
+      assert.strictEqual(regResA.body.saved, true);
 
-      let count = await prisma.devicePushToken.count({ where: { token: tokenStr, userId: paidUser.id } });
-      assert.strictEqual(count, 1);
+      // Register a second device for the SAME user (must stay after Device A logs out)
+      const regResB = makeRes();
+      await registerPushToken(
+        { user: { userId: paidUser.id }, body: { token: tokenB, platform: 'ios', deviceId: 'dev-B' } },
+        regResB
+      );
+      assert.strictEqual(regResB.statusCode, 200);
 
-      // Re-registering same token on another account reassigns cleanly
+      // Re-registering tokenA on freeUser reassigns tokenA cleanly without affecting tokenB
       const regFree = makeRes();
       await registerPushToken(
-        { user: { userId: freeUser.id }, body: { token: tokenStr, platform: 'android' } },
+        { user: { userId: freeUser.id }, body: { token: tokenA, platform: 'android', deviceId: 'dev-A' } },
         regFree
       );
       assert.strictEqual(regFree.statusCode, 200);
-      count = await prisma.devicePushToken.count({ where: { token: tokenStr, userId: freeUser.id } });
-      assert.strictEqual(count, 1);
+      assert.strictEqual(await prisma.devicePushToken.count({ where: { token: tokenA, userId: freeUser.id } }), 1);
 
-      // Seed live location on freeUser to verify logout clears BOTH push token and stored live location
+      // Re-register tokenA back on paidUser to verify single-device logout
+      await registerPushToken(
+        { user: { userId: paidUser.id }, body: { token: tokenA, platform: 'android', deviceId: 'dev-A' } },
+        makeRes()
+      );
+      assert.strictEqual(await prisma.devicePushToken.count({ where: { userId: paidUser.id } }), 2);
+
+      // Seed live location on paidUser to verify logout clears location + ONLY Device A's push token
       await upsertTripLiveLocation({
-        userId: freeUser.id,
-        tripId: freeTrip.id,
+        userId: paidUser.id,
+        tripId: paidTrip.id,
         lat: 25.5788,
         lng: 91.8933,
         accuracy: 15,
         timestamp: new Date().toISOString(),
         clientPlatform: 'mobile',
       });
-      assert.strictEqual(await prisma.tripLiveLocation.count({ where: { userId: freeUser.id } }), 1);
 
       if (!process.env.JWT_SECRET) process.env.JWT_SECRET = 'test-secret-partb';
-      const userJwt = jwt.sign({ userId: freeUser.id, role: 'TRAVELER' }, process.env.JWT_SECRET);
+      const paidJwt = jwt.sign({ userId: paidUser.id, role: 'TRAVELER' }, process.env.JWT_SECRET);
+
+      // Logout without pushToken/deviceId (e.g. web session) must NOT wipe mobile tokens
+      await logout(
+        { headers: { authorization: `Bearer ${paidJwt}` }, cookies: {}, body: {} },
+        makeRes()
+      );
+      assert.strictEqual(await prisma.devicePushToken.count({ where: { userId: paidUser.id } }), 2);
+
+      // Logout Device A specifically -> removes ONLY tokenA, preserves Device B tokenB
       const logoutRes = makeRes();
       await logout(
-        { headers: { authorization: `Bearer ${userJwt}` }, cookies: {}, body: { pushToken: tokenStr } },
+        { headers: { authorization: `Bearer ${paidJwt}` }, cookies: {}, body: { pushToken: tokenA, deviceId: 'dev-A' } },
         logoutRes
       );
       assert.strictEqual(logoutRes.statusCode, 200);
-      assert.strictEqual(await prisma.devicePushToken.count({ where: { token: tokenStr } }), 0);
-      assert.strictEqual(await prisma.tripLiveLocation.count({ where: { userId: freeUser.id } }), 0);
+      assert.strictEqual(await prisma.devicePushToken.count({ where: { token: tokenA } }), 0);
+      assert.strictEqual(await prisma.devicePushToken.count({ where: { token: tokenB, userId: paidUser.id } }), 1);
+      assert.strictEqual(await prisma.tripLiveLocation.count({ where: { userId: paidUser.id } }), 0);
+      // Clean up tokenB so subsequent single-device push tests assert pushed.length === 1 cleanly
+      await pushService.removeDevicePushToken({ userId: paidUser.id, token: tokenB });
     });
 
     // Re-register push token on paidUser for push dispatch verification
@@ -471,11 +494,48 @@ async function main() {
       assert.strictEqual(afterEnd.sent, false);
       assert.strictEqual(afterEnd.skipped, 'trip_not_ongoing');
 
-      // Also check unregister controller removes remaining push tokens cleanly
-      const delRes = makeRes();
-      await unregisterPushToken({ user: { userId: paidUser.id }, body: {}, query: {} }, delRes);
-      assert.strictEqual(delRes.statusCode, 200);
-      assert.strictEqual(await prisma.devicePushToken.count({ where: { userId: paidUser.id } }), 0);
+      // Re-add one device token with specific token removal to clean up
+      await unregisterPushToken({ user: { userId: paidUser.id }, body: { token: pushTokenStr }, query: {} }, makeRes());
+      assert.strictEqual(await prisma.devicePushToken.count({ where: { token: pushTokenStr } }), 0);
+    });
+
+    // 9. Offline arrival reconciliation dedupes cleanly without duplicate push + getDebugStatus exposes no coords
+    await test('9. Reconciling offline arrival uses recordOnlyOffline=true without duplicate push and getDebugStatus omits coords', async () => {
+      // Simulate offline arrival during quiet hours on a fresh day -> rejected safely
+      const quietInstant = new Date(`${utcDay.toISOString().slice(0, 10)}T17:15:00Z`); // 22:45 IST
+      const quietReconcile = await triggerLiveAlertFromGeofence({
+        userId: paidUser.id,
+        tripId: paidTrip.id,
+        blockId: blockWithHours.id,
+        eventType: 'enter',
+        recordOnlyOffline: true,
+        deliveredLocallyAt: quietInstant.toISOString(),
+      });
+      assert.strictEqual(quietReconcile.sent, false);
+
+      // Re-set trip ONGOING temporarily for offline reconnect verification against blockWithHours already sent in Test 4
+      await prisma.trip.update({ where: { id: paidTrip.id }, data: { status: 'ONGOING' } });
+      const dayInstant = new Date(`${utcDay.toISOString().slice(0, 10)}T05:30:00Z`);
+      const pushed = [];
+      const dupReconcile = await triggerLiveAlertFromGeofence({
+        userId: paidUser.id,
+        tripId: paidTrip.id,
+        blockId: blockWithHours.id,
+        eventType: 'enter',
+        recordOnlyOffline: true,
+        deliveredLocallyAt: dayInstant.toISOString(),
+        sendPushFn: async (m) => pushed.push(...m),
+      });
+      assert.strictEqual(dupReconcile.sent, false);
+      assert.strictEqual(dupReconcile.reconciledOffline, true);
+      assert.strictEqual(pushed.length, 0);
+
+      const dbgRes = makeRes();
+      await getDebugStatus({ user: { userId: paidUser.id } }, dbgRes);
+      assert.strictEqual(dbgRes.statusCode, 200);
+      assert.strictEqual(typeof dbgRes.body.liveAlertsToday, 'number');
+      assert.strictEqual(dbgRes.body.liveAlertsLimit, 3);
+      assert.strictEqual(JSON.stringify(dbgRes.body).includes('25.5788'), false);
     });
   } finally {
     await prisma.notification.deleteMany({ where: { userId: { in: cleanupUserIds } } }).catch(() => {});

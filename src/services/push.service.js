@@ -62,16 +62,22 @@ async function registerDevicePushToken({ userId, token, platform = 'unknown', de
 }
 
 /**
- * Removes a single device push token (if owned by userId when supplied).
+ * Removes ONLY the specific device push token (by token and/or deviceId, scoped by userId).
+ * Never removes tokens belonging to the user's other devices.
  */
-async function removeDevicePushToken({ userId = null, token }) {
+async function removeDevicePushToken({ userId = null, token = null, deviceId = null }) {
   const cleanToken = typeof token === 'string' ? token.trim() : '';
-  if (!cleanToken) return 0;
+  const cleanDeviceId = typeof deviceId === 'string' ? deviceId.trim() : '';
+  if (!cleanToken && !cleanDeviceId) return 0;
+
+  const orClauses = [];
+  if (cleanToken) orClauses.push({ token: cleanToken });
+  if (cleanDeviceId) orClauses.push({ deviceId: cleanDeviceId });
 
   const res = await prisma.devicePushToken.deleteMany({
     where: {
-      token: cleanToken,
       ...(userId ? { userId } : {}),
+      OR: orClauses,
     },
   });
   return res.count;

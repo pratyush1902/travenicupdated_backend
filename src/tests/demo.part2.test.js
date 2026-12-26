@@ -13,6 +13,10 @@ const { seedDemoData, deleteDemoData, DEMO_PREFIX, DEMO_USER_EMAIL } = require('
 const { executeNearbySearch } = require('../services/nearbySearch.service');
 const { getDestinations } = require('../controllers/travel.controller');
 const { getSimulatorPresets, applySimulatedState } = require('../controllers/vtmDev.controller');
+const { authLoginEmailLimiter } = require('../middleware/rateLimit.middleware');
+const { deliver } = require('../services/vtm.service');
+
+const TEST_DEMO_PASS = 'TravenicDemo#Strong2026!';
 
 let passed = 0;
 let failed = 0;
@@ -65,7 +69,15 @@ async function run() {
 
     await test('seedDemoData creates demo city, spots, verified food/ATM/hospital/pharmacy/places & today trip prefixed "DEMO - " with isDemo=true', async () => {
       process.env.NODE_ENV = 'development';
-      const seeded = await seedDemoData();
+      await assert.rejects(
+        () => seedDemoData({ demoPassword: '' }),
+        /DEMO_USER_PASSWORD/
+      );
+      await assert.rejects(
+        () => seedDemoData({ demoPassword: 'password123' }),
+        /at least|12 chars|weak/i
+      );
+      const seeded = await seedDemoData({ demoPassword: TEST_DEMO_PASS });
       assert.ok(seeded.demoDestinationId);
       assert.ok(seeded.demoTripId);
       assert.strictEqual(seeded.spotsCreated >= 4, true);
@@ -172,8 +184,23 @@ async function run() {
       await applySimulatedState({ user: { userId: demoUser.id }, body: { preset: 'at_stop' } }, prodApply);
       assert.strictEqual(prodApply.statusCode, 404);
 
-      // In development -> works across all presets
+      // Non-demo user in development MUST be refused simulator endpoints with 403
       process.env.NODE_ENV = 'development';
+      const nonDemoUser = await prisma.user.create({
+        data: {
+          fullName: 'Real Regular User',
+          email: `non-demo-${Date.now()}@test.local`,
+          passwordHash: 'hash',
+          isDemo: false,
+        },
+      });
+      const nonDemoPresets = makeRes();
+      await getSimulatorPresets({ user: { userId: nonDemoUser.id }, query: {} }, nonDemoPresets);
+      assert.strictEqual(nonDemoPresets.statusCode, 403);
+      const nonDemoApply = makeRes();
+      await applySimulatedState({ user: { userId: nonDemoUser.id }, body: { preset: 'at_stop' } }, nonDemoApply);
+      assert.strictEqual(nonDemoApply.statusCode, 403);
+      await prisma.user.delete({ where: { id: nonDemoUser.id } });
       const presetsRes = makeRes();
       await getSimulatorPresets({ user: { userId: demoUser.id }, query: { tripId: demoTrip.id } }, presetsRes);
       assert.strictEqual(presetsRes.statusCode, 200);
@@ -196,17 +223,34 @@ async function run() {
       assert.strictEqual(customRes.body.simulatedLocation.lat, 27.335);
     });
 
-    await test('seedDemoData supports custom --lat/--lng office coordinates with walkable stops and rejects (0,0)', async () => {
+    await test('seedDemoData supports custom --lat/--lng office coordinates, --start-time across 6 walkable stops, and test-only alert limit (production locked at 3)', async () => {
       process.env.NODE_ENV = 'development';
-      await assert.rejects(() => seedDemoData({ lat: 0, lng: 0 }), /Impossible coordinates/);
-      await assert.rejects(() => seedDemoData({ lat: 28.6139 }), /Provide both --lat and --lng/);
+      await assert.rejects(() => seedDemoData({ lat: 0, lng: 0, demoPassword: TEST_DEMO_PASS }), /Impossible coordinates/);
+      await assert.rejects(() => seedDemoData({ lat: 28.6139, demoPassword: TEST_DEMO_PASS }), /Provide both --lat and --lng/);
 
       const officeLat = 28.6139;
       const officeLng = 77.2090;
-      const seeded = await seedDemoData({ lat: officeLat, lng: officeLng });
+      const seeded = await seedDemoData({
+        lat: officeLat,
+        lng: officeLng,
+        startTime: '14:15',
+        alertLimit: 8,
+        demoPassword: TEST_DEMO_PASS,
+      });
       assert.strictEqual(seeded.anchorCoordinates.lat, officeLat);
       assert.strictEqual(seeded.anchorCoordinates.lng, officeLng);
       assert.strictEqual(seeded.anchorCoordinates.customWalkable, true);
+      assert.strictEqual(seeded.startTime, '14:15');
+      assert.strictEqual(seeded.liveAlertLimitConfigured, 8);
+      assert.strictEqual(seeded.scheduledBlocksCount, 6);
+
+      const customTrip = await prisma.trip.findUnique({
+        where: { id: seeded.demoTripId },
+        include: { itineraryDays: { include: { newSlots: { include: { blocks: true } } } } },
+      });
+      const scheduledBlocks = customTrip.itineraryDays[0].newSlots.flatMap((sl) => sl.blocks);
+      assert.strictEqual(scheduledBlocks.length, 6);
+      assert.strictEqual(scheduledBlocks[0].startTime, '14:15');
 
       const customSpots = await prisma.travelSpot.findMany({ where: { destinationId: seeded.demoDestinationId } });
       assert.strictEqual(customSpots.length, 6);
@@ -214,6 +258,58 @@ async function run() {
         assert.ok(Math.abs(sp.latitude - officeLat) <= 0.01, `Spot too far from office lat: ${sp.name}`);
         assert.ok(Math.abs(sp.longitude - officeLng) <= 0.01, `Spot too far from office lng: ${sp.name}`);
       }
+
+      // Production MUST ignore alertLimit override and lock live alerts at 3
+      process.env.NODE_ENV = 'production';
+      process.env.DEMO_LIVE_ALERT_LIMIT = '12';
+      const prodLimits = VTM_LIVE_CONFIG.getDailyNotificationLimits({
+        isDemoAccount: true,
+        demoAlertLimitOverride: 8,
+      });
+      assert.strictEqual(prodLimits.liveAlertsDailyCap, 3);
+
+      // Development demo mode unlocks 8 so all 6 stops can be walk-tested
+      process.env.NODE_ENV = 'development';
+      process.env.DEMO_MODE = 'true';
+      const demoLimits = VTM_LIVE_CONFIG.getDailyNotificationLimits({
+        isDemoAccount: true,
+        demoAlertLimitOverride: 8,
+      });
+      assert.strictEqual(demoLimits.liveAlertsDailyCap, 8);
+
+      // Deliver 6 live: alerts in dev demo mode -> all 6 succeed under limit 8
+      const dayInstant = new Date();
+      dayInstant.setHours(13, 0, 0, 0);
+      for (let i = 1; i <= 6; i++) {
+        const sent = await deliver({
+          userId: seeded.demoUser.id,
+          tripId: seeded.demoTripId,
+          type: 'BLOCK_REMINDER',
+          title: `Walk Stop ${i}`,
+          body: `Test arrival ${i}`,
+          dedupeKey: `live:walktest:${i}:${Date.now()}`,
+          timeZone: 'Asia/Kolkata',
+          now: dayInstant,
+          sendPush: false,
+        });
+        assert.ok(sent, `Live alert ${i} should succeed under demo alertLimit=8`);
+      }
+
+      // Login per-email rate limiter triggers 429 on excess attempts
+      const rlEmail = `ratelimit-${Date.now()}@test.local`;
+      let blockedStatus = 200;
+      for (let attempt = 0; attempt < 7; attempt++) {
+        const rlRes = makeRes();
+        rlRes.set = () => {};
+        let nextCalled = false;
+        await authLoginEmailLimiter(
+          { ip: '1.2.3.4', body: { email: rlEmail }, headers: {} },
+          rlRes,
+          () => { nextCalled = true; }
+        );
+        if (!nextCalled) blockedStatus = rlRes.statusCode;
+      }
+      assert.strictEqual(blockedStatus, 429);
     });
 
     await test('deleteDemoData removes all demo records AND demo@travenic.com (even with push tokens) while preserving real data', async () => {

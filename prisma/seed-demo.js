@@ -9,9 +9,62 @@
  * Safety:
  *   Refuses to seed when NODE_ENV === 'production'.
  */
-require('dotenv').config();
+const path = require('path');
+const cliArgsEarly = process.argv.slice(2);
+const cliEnvEq = cliArgsEarly.find((a) => a.startsWith('--env-file='));
+const cliEnvIdx = cliArgsEarly.indexOf('--env-file');
+const explicitEnvFile = cliEnvEq
+  ? cliEnvEq.slice('--env-file='.length).trim()
+  : (cliEnvIdx !== -1 && cliEnvIdx + 1 < cliArgsEarly.length ? String(cliArgsEarly[cliEnvIdx + 1]).trim() : null);
+
+require('dotenv').config({
+  path: path.resolve(process.cwd(), explicitEnvFile || process.env.ENV_FILE || '.env'),
+});
 const bcrypt = require('bcrypt');
 const prisma = require('../src/config/database');
+
+const WEAK_DEMO_PASSWORDS = new Set(['demopass123', 'password123', 'admin123', '123456', '12345678', 'travenic123']);
+
+function resolveDemoPassword(options = {}) {
+  const pwd = options.demoPassword !== undefined ? options.demoPassword : process.env.DEMO_USER_PASSWORD;
+  const raw = typeof pwd === 'string' ? pwd.trim() : '';
+  if (!raw || raw.length < 12) {
+    throw new Error('DEMO_USER_PASSWORD environment variable (>= 12 chars) is required to seed the demo user.');
+  }
+  if (WEAK_DEMO_PASSWORDS.has(raw.toLowerCase())) {
+    throw new Error('DEMO_USER_PASSWORD is too weak. Choose a strong password (>= 12 characters).');
+  }
+  return raw;
+}
+
+function parseStartTimeMinutes(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const m = String(raw).trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) {
+    throw new Error('Invalid --start-time format. Expected HH:MM (24-hour clock, e.g. 14:30).');
+  }
+  const h = Number.parseInt(m[1], 10);
+  const min = Number.parseInt(m[2], 10);
+  if (h < 0 || h > 23 || min < 0 || min > 59) {
+    throw new Error('Invalid --start-time value. Hours must be 00-23 and minutes 00-59.');
+  }
+  return h * 60 + min;
+}
+
+function formatHm(totalMinutes) {
+  const clamped = Math.min(Math.max(Math.round(totalMinutes), 0), 23 * 60 + 55);
+  return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`;
+}
+
+function resolveAlertLimit(options = {}) {
+  const raw = options.alertLimit !== undefined ? options.alertLimit : process.env.DEMO_LIVE_ALERT_LIMIT;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const parsed = Number.parseInt(String(raw), 10);
+  if (!Number.isFinite(parsed) || parsed < 1 || parsed > 50) {
+    throw new Error('Invalid --alert-limit value. Must be an integer between 1 and 50.');
+  }
+  return parsed;
+}
 
 const DEMO_PREFIX = 'DEMO - ';
 const DEMO_USER_EMAIL = 'demo@travenic.com';
@@ -159,6 +212,9 @@ async function seedDemoData(options = {}) {
   }
 
   const anchor = resolveAnchorCoordinates(options);
+  const startTimeMinutes = parseStartTimeMinutes(options.startTime);
+  const alertLimit = resolveAlertLimit(options);
+  const rawPassword = resolveDemoPassword(options);
   const db = options.prisma || prisma;
   await deleteDemoData(db);
 
@@ -171,7 +227,7 @@ async function seedDemoData(options = {}) {
 
   const now = options.now ? new Date(options.now) : new Date();
   const { today, tomorrow, utcDay } = isTodayUtcBounds(now);
-  const passwordHash = await bcrypt.hash('demopass123', 10);
+  const passwordHash = await bcrypt.hash(rawPassword, 12);
 
   const demoUser = await db.user.create({
     data: {
@@ -186,7 +242,12 @@ async function seedDemoData(options = {}) {
       locationConsentGranted: true,
       locationConsentAt: now,
       locationConsentVersion: '2026-12-v1',
-      dna: { preferences: { diet: 'veg' } },
+      dna: {
+        preferences: { diet: 'veg' },
+        ...(alertLimit && process.env.NODE_ENV !== 'production'
+          ? { demoConfig: { liveAlertLimit: alertLimit } }
+          : {}),
+      },
     },
   });
 
@@ -608,6 +669,141 @@ async function seedDemoData(options = {}) {
     },
   });
 
+  const useWalkable6StopSchedule =
+    startTimeMinutes !== null || anchor.customWalkable || options.allStops === true;
+
+  let slotCreates;
+  if (useWalkable6StopSchedule) {
+    const baseMin = startTimeMinutes !== null ? startTimeMinutes : 9 * 60;
+    const stepMin = 30; // 20 min stop + 10 min walk buffer
+    const stopSpecs = [
+      { spot: fortSpot, blockType: 'SPOT', meta: { isDemo: true } },
+      { spot: viewpointSpot, blockType: 'SPOT', meta: { isDemo: true } },
+      { spot: museumSpot, blockType: 'SPOT', meta: { isDemo: true } },
+      { spot: marketSpot, blockType: 'ACTIVITY', meta: { paidBookingTitle: 'DEMO - Riverside Craft & Tea Walk', isDemo: true } },
+      { spot: unconfirmedHoursSpot, blockType: 'SPOT', meta: { isDemo: true } },
+      { spot: nightSpot, blockType: 'SPOT', meta: { isDemo: true } },
+    ];
+
+    const grouped = { MORNING: [], AFTERNOON: [], EVENING: [] };
+    stopSpecs.forEach((spec, idx) => {
+      const sMin = Math.min(baseMin + idx * stepMin, 23 * 60 + 35);
+      const eMin = Math.min(sMin + 20, 23 * 60 + 55);
+      const slotType = sMin < 12 * 60 ? 'MORNING' : sMin < 18 * 60 ? 'AFTERNOON' : 'EVENING';
+      const prevSpot = idx > 0 ? stopSpecs[idx - 1].spot : null;
+      grouped[slotType].push({
+        blockType: spec.blockType,
+        spotId: spec.spot.id,
+        title: spec.spot.name,
+        description: spec.spot.description,
+        startTime: formatHm(sMin),
+        endTime: formatHm(eMin),
+        duration: Math.max(10, eMin - sMin),
+        orderIndex: grouped[slotType].length,
+        ...(prevSpot ? { fromSpotId: prevSpot.id, toSpotId: spec.spot.id, distanceKm: 0.55, travelTimeMinutes: 7 } : {}),
+        metadata: { slot: slotType.toLowerCase(), ...spec.meta },
+      });
+    });
+
+    const orderedSlotTypes = ['MORNING', 'AFTERNOON', 'EVENING'].filter((t) => grouped[t].length > 0);
+    slotCreates = orderedSlotTypes.map((slotType, position) => ({
+      slotType,
+      startTime: grouped[slotType][0].startTime,
+      endTime: grouped[slotType][grouped[slotType].length - 1].endTime,
+      position,
+      blocks: { create: grouped[slotType] },
+    }));
+  } else {
+    slotCreates = [
+      {
+        slotType: 'MORNING',
+        startTime: '09:00',
+        endTime: '12:30',
+        position: 0,
+        blocks: {
+          create: [
+            {
+              blockType: 'SPOT',
+              spotId: fortSpot.id,
+              title: fortSpot.name,
+              description: fortSpot.description,
+              startTime: '09:00',
+              endTime: '10:30',
+              duration: 90,
+              orderIndex: 0,
+              metadata: { slot: 'morning', isDemo: true },
+            },
+            {
+              blockType: 'SPOT',
+              spotId: viewpointSpot.id,
+              title: viewpointSpot.name,
+              description: viewpointSpot.description,
+              startTime: '11:00',
+              endTime: '12:30',
+              duration: 90,
+              orderIndex: 1,
+              fromSpotId: fortSpot.id,
+              toSpotId: viewpointSpot.id,
+              distanceKm: 1.9,
+              travelTimeMinutes: 8,
+              metadata: { slot: 'morning', isDemo: true },
+            },
+          ],
+        },
+      },
+      {
+        slotType: 'AFTERNOON',
+        startTime: '14:30',
+        endTime: '16:30',
+        position: 1,
+        blocks: {
+          create: [
+            {
+              blockType: 'ACTIVITY',
+              spotId: marketSpot.id,
+              title: marketSpot.name,
+              description: marketSpot.description,
+              startTime: '14:30',
+              endTime: '16:00',
+              duration: 90,
+              orderIndex: 0,
+              fromSpotId: viewpointSpot.id,
+              toSpotId: marketSpot.id,
+              distanceKm: 3.2,
+              travelTimeMinutes: 12,
+              metadata: { slot: 'afternoon', paidBookingTitle: 'DEMO - Riverside Craft & Tea Walk', isDemo: true },
+            },
+          ],
+        },
+      },
+      {
+        slotType: 'EVENING',
+        startTime: '18:30',
+        endTime: '20:30',
+        position: 2,
+        blocks: {
+          create: [
+            {
+              blockType: 'SPOT',
+              spotId: nightSpot.id,
+              title: nightSpot.name,
+              description: nightSpot.description,
+              startTime: '18:30',
+              endTime: '20:00',
+              duration: 90,
+              orderIndex: 0,
+              fromSpotId: marketSpot.id,
+              toSpotId: nightSpot.id,
+              distanceKm: 1.7,
+              travelTimeMinutes: 7,
+              metadata: { slot: 'evening', isDemo: true },
+            },
+          ],
+        },
+      },
+    ];
+  }
+
   const demoDay = await db.itineraryDay.create({
     data: {
       tripId: demoTrip.id,
@@ -615,94 +811,7 @@ async function seedDemoData(options = {}) {
       date: utcDay,
       destinationId: demoDestination.id,
       newSlots: {
-        create: [
-          {
-            slotType: 'MORNING',
-            startTime: '09:00',
-            endTime: '12:30',
-            position: 0,
-            blocks: {
-              create: [
-                {
-                  blockType: 'SPOT',
-                  spotId: fortSpot.id,
-                  title: fortSpot.name,
-                  description: fortSpot.description,
-                  startTime: '09:00',
-                  endTime: '10:30',
-                  duration: 90,
-                  orderIndex: 0,
-                  metadata: { slot: 'morning', isDemo: true },
-                },
-                {
-                  blockType: 'SPOT',
-                  spotId: viewpointSpot.id,
-                  title: viewpointSpot.name,
-                  description: viewpointSpot.description,
-                  startTime: '11:00',
-                  endTime: '12:30',
-                  duration: 90,
-                  orderIndex: 1,
-                  fromSpotId: fortSpot.id,
-                  toSpotId: viewpointSpot.id,
-                  distanceKm: 1.9,
-                  travelTimeMinutes: 8,
-                  metadata: { slot: 'morning', isDemo: true },
-                },
-              ],
-            },
-          },
-          {
-            slotType: 'AFTERNOON',
-            startTime: '14:30',
-            endTime: '16:30',
-            position: 1,
-            blocks: {
-              create: [
-                {
-                  blockType: 'ACTIVITY',
-                  spotId: marketSpot.id,
-                  title: marketSpot.name,
-                  description: marketSpot.description,
-                  startTime: '14:30',
-                  endTime: '16:00',
-                  duration: 90,
-                  orderIndex: 0,
-                  fromSpotId: viewpointSpot.id,
-                  toSpotId: marketSpot.id,
-                  distanceKm: 3.2,
-                  travelTimeMinutes: 12,
-                  metadata: { slot: 'afternoon', paidBookingTitle: 'DEMO - Riverside Craft & Tea Walk', isDemo: true },
-                },
-              ],
-            },
-          },
-          {
-            slotType: 'EVENING',
-            startTime: '18:30',
-            endTime: '20:30',
-            position: 2,
-            blocks: {
-              create: [
-                {
-                  blockType: 'SPOT',
-                  spotId: nightSpot.id,
-                  title: nightSpot.name,
-                  description: nightSpot.description,
-                  startTime: '18:30',
-                  endTime: '20:00',
-                  duration: 90,
-                  orderIndex: 0,
-                  fromSpotId: marketSpot.id,
-                  toSpotId: nightSpot.id,
-                  distanceKm: 1.7,
-                  travelTimeMinutes: 7,
-                  metadata: { slot: 'evening', isDemo: true },
-                },
-              ],
-            },
-          },
-        ],
+        create: slotCreates,
       },
     },
   });
@@ -722,6 +831,9 @@ async function seedDemoData(options = {}) {
   return {
     demoUser: { id: demoUser.id, email: DEMO_USER_EMAIL },
     anchorCoordinates: { lat: anchor.lat, lng: anchor.lng, customWalkable: anchor.customWalkable },
+    startTime: startTimeMinutes !== null ? formatHm(startTimeMinutes) : (useWalkable6StopSchedule ? '09:00' : 'default'),
+    liveAlertLimitConfigured: alertLimit && process.env.NODE_ENV !== 'production' ? alertLimit : 3,
+    scheduledBlocksCount: slotCreates.reduce((s, sl) => s + sl.blocks.create.length, 0),
     demoStateId: demoState.id,
     demoDestinationId: demoDestination.id,
     demoTripId: demoTrip.id,
@@ -742,6 +854,8 @@ if (require.main === module) {
   const attachEmail = parseCliFlag(args, 'user') || null;
   const lat = parseCliFlag(args, 'lat');
   const lng = parseCliFlag(args, 'lng');
+  const startTime = parseCliFlag(args, 'start-time');
+  const alertLimit = parseCliFlag(args, 'alert-limit');
 
   (async () => {
     try {
@@ -749,7 +863,7 @@ if (require.main === module) {
         const res = await deleteDemoData();
         console.log('Deleted all demo data and demo@travenic.com cleanly:', JSON.stringify(res, null, 2));
       } else {
-        const res = await seedDemoData({ attachEmail, lat, lng });
+        const res = await seedDemoData({ attachEmail, lat, lng, startTime, alertLimit });
         console.log('Seeded demo data cleanly (enable DEMO_MODE=true in dev to view):', JSON.stringify(res, null, 2));
       }
       await prisma.$disconnect();

@@ -7,6 +7,7 @@ const { syncExpiredTrips } = require('../utils/tripLifecycle');
 const { checkTripFeatureAccess } = require('../services/entitlement.service');
 const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
 const { getDestinationTimezone } = require('../utils/destinationTimezone');
+const { getEffectiveLimitsForUser } = require('../services/vtm.service');
 
 // GET /trips/:id/itinerary — Fetch existing itinerary
 async function getTripItinerary(req, res) {
@@ -390,11 +391,14 @@ async function getTodayTimeline(req, res) {
       destinationName: targetTrip.destination?.name,
       stateName: targetTrip.destination?.state?.name,
     });
+    const effectiveLimits = await getEffectiveLimitsForUser(userId);
     const geofenceConfig = {
       maxGeofences: VTM_LIVE_CONFIG.maxGeofences,
       arrivalRadiusMeters: VTM_LIVE_CONFIG.arrivalRadiusMeters,
       leaveReminderAdvanceMinutes: VTM_LIVE_CONFIG.leaveReminderAdvanceMinutes,
       quietHours: VTM_LIVE_CONFIG.quietHours,
+      unpromptedMessagesPerDay: effectiveLimits.liveAlertsDailyCap,
+      totalNotificationsPerDay: effectiveLimits.dailyCap,
     };
 
     // IF NO ACTIVE DAY TODAY (e.g. today is not within trip dates, or trip is not ongoing today):

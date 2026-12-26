@@ -44,7 +44,12 @@ async function triggerLiveAlertFromGeofence({
   eventType = 'enter',
   now = new Date(),
   sendPushFn = null,
+  recordOnlyOffline = false,
+  deliveredLocallyAt = null,
 }) {
+  const effectiveNow =
+    recordOnlyOffline && deliveredLocallyAt ? new Date(deliveredLocallyAt) : now;
+  const safeNow = Number.isNaN(effectiveNow.getTime()) ? new Date() : effectiveNow;
   const normalizedEvent = String(eventType || '').toLowerCase();
   if (normalizedEvent !== 'enter' && normalizedEvent !== 'exit') {
     return { sent: false, status: 400, error: 'eventType must be enter or exit.' };
@@ -98,7 +103,7 @@ async function triggerLiveAlertFromGeofence({
     destinationName: trip.destination?.name,
     stateName: trip.destination?.state?.name,
   });
-  const localClock = getLocalClock(timeZone, now);
+  const localClock = getLocalClock(timeZone, safeNow);
   const isoDate = localClock.isoDate;
 
   const day = await prisma.itineraryDay.findFirst({
@@ -162,7 +167,7 @@ async function triggerLiveAlertFromGeofence({
         closedDays: spot.closedDays,
         open24Hours: spot.open24Hours,
         timeZone,
-        now,
+        now: safeNow,
       })
     : { status: 'UNKNOWN', label: 'Please confirm timings' };
 
@@ -182,23 +187,28 @@ async function triggerLiveAlertFromGeofence({
       blockId: targetBlock?.id || blockId || null,
       spotId: spot?.id || spotId || null,
       stopTitle,
+      reconciledOffline: Boolean(recordOnlyOffline),
     },
     dedupeKey: `live:geo:enter:${tripId}:${isoDate}:${dedupeId}`,
     timeZone,
-    now,
+    now: safeNow,
+    sendPush: !recordOnlyOffline,
     sendPushFn,
   });
 
   if (!notification) {
     return {
       sent: false,
-      skipped: vtmService.isQuietHours(now, timeZone) ? 'quiet_hours' : 'cap_or_dedupe',
+      reconciledOffline: Boolean(recordOnlyOffline),
+      skipped: vtmService.isQuietHours(safeNow, timeZone) ? 'quiet_hours' : 'cap_or_dedupe',
       timeZone,
     };
   }
 
   return {
-    sent: true,
+    sent: !recordOnlyOffline,
+    reconciledOffline: Boolean(recordOnlyOffline),
+    recorded: true,
     notification,
     timeZone,
   };

@@ -53,6 +53,24 @@ async function todaysLiveAlertCount(userId, now = new Date()) {
     });
 }
 
+async function getEffectiveLimitsForUser(userId) {
+    if (!userId || process.env.NODE_ENV === 'production' || !VTM_LIVE_CONFIG.isDemoModeEnabled()) {
+        return VTM_LIVE_CONFIG.getDailyNotificationLimits({ isDemoAccount: false });
+    }
+    const u = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { isDemo: true, email: true, dna: true },
+    }).catch(() => null);
+    const isDemoAccount = Boolean(
+        u && (u.isDemo === true || String(u.email || '').toLowerCase() === 'demo@travenic.com')
+    );
+    const override = u?.dna?.demoConfig?.liveAlertLimit ?? null;
+    return VTM_LIVE_CONFIG.getDailyNotificationLimits({
+        isDemoAccount,
+        demoAlertLimitOverride: override,
+    });
+}
+
 /**
  * Single delivery gate for every VTM notification.
  * Returns the created notification, or null when a policy gate blocked it.
@@ -65,15 +83,16 @@ async function deliver({ userId, email, tripId, type, title, body, data = {}, de
         }
 
         if (!POLICY.capExemptTypes.has(type)) {
+            const limits = await getEffectiveLimitsForUser(userId);
             const count = await todaysNotificationCount(userId, now);
-            if (count >= POLICY.dailyCap) {
-                logger.info(`[VTM] Skipped ${type} for ${userId} (daily cap ${POLICY.dailyCap} reached)`);
+            if (count >= limits.dailyCap) {
+                logger.info(`[VTM] Skipped ${type} for ${userId} (daily cap ${limits.dailyCap} reached)`);
                 return null;
             }
             if (String(dedupeKey || '').startsWith('live:')) {
                 const liveCount = await todaysLiveAlertCount(userId, now);
-                if (liveCount >= POLICY.liveAlertsDailyCap) {
-                    logger.info(`[VTM] Skipped live alert for ${userId} (live daily cap ${POLICY.liveAlertsDailyCap} reached)`);
+                if (liveCount >= limits.liveAlertsDailyCap) {
+                    logger.info(`[VTM] Skipped live alert for ${userId} (live daily cap ${limits.liveAlertsDailyCap} reached)`);
                     return null;
                 }
             }
@@ -541,5 +560,6 @@ module.exports = {
     isQuietHours,
     todaysNotificationCount,
     todaysLiveAlertCount,
+    getEffectiveLimitsForUser,
     POLICY,
 };

@@ -37,16 +37,23 @@ async function registerPushToken(req, res) {
 
 /**
  * DELETE /api/notifications/push-token (and POST /push-token/remove fallback)
- * Removes a specific token for the user, or all tokens if no token is provided.
+ * Removes ONLY the specified token or deviceId for the authenticated user (never other devices).
  */
 async function unregisterPushToken(req, res) {
   try {
     const userId = req.user.userId;
     const token = req.body?.token || req.query?.token || null;
+    const deviceId = req.body?.deviceId || req.query?.deviceId || null;
 
-    const deletedCount = token
-      ? await pushService.removeDevicePushToken({ userId, token })
-      : await pushService.removeAllUserPushTokens(userId);
+    if (!token && !deviceId) {
+      return res.status(200).json({ removed: 0 });
+    }
+
+    const deletedCount = await pushService.removeDevicePushToken({
+      userId,
+      token,
+      deviceId,
+    });
 
     return res.status(200).json({ removed: deletedCount });
   } catch (error) {
