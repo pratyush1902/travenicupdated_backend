@@ -6,6 +6,7 @@ const { haversineDistance } = require('../utils/dist');
 const { checkTripCreation, checkTripFeatureAccess, attachPassToTrip } = require('../services/entitlement.service');
 const { getStartOfToday, isTripExpired, syncExpiredTrips } = require('../utils/tripLifecycle');
 const { deleteTripLocation } = require('../services/location.service');
+const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
 const jwt = require('jsonwebtoken');
 
 // POST /trips — create trip + auto-generate trip_days
@@ -190,6 +191,7 @@ async function getTrips(req, res) {
 
     const trips = await prisma.trip.findMany({
       where: {
+        ...VTM_LIVE_CONFIG.getDemoFilter(),
         OR: [
           { userId: req.user.userId },
           { members: { some: { userId: req.user.userId } } }
@@ -235,6 +237,7 @@ async function getActiveTrip(req, res) {
 
     const trip = await prisma.trip.findFirst({
       where: {
+        ...VTM_LIVE_CONFIG.getDemoFilter(),
         OR: [
           { userId: req.user.userId },
           { members: { some: { userId: req.user.userId } } }
@@ -347,7 +350,7 @@ async function getTripById(req, res) {
       },
     });
 
-    if (!trip) {
+    if (!trip || (trip.isDemo && !VTM_LIVE_CONFIG.isDemoModeEnabled())) {
       return res.status(404).json({ error: 'Trip not found.' });
     }
 
@@ -383,7 +386,7 @@ async function updateTripStatus(req, res) {
 
     const trip = await prisma.trip.findUnique({ where: { id } });
 
-    if (!trip) {
+    if (!trip || (trip.isDemo && !VTM_LIVE_CONFIG.isDemoModeEnabled())) {
       return res.status(404).json({ error: 'Trip not found.' });
     }
 
@@ -1574,7 +1577,7 @@ async function deleteTrip(req, res) {
       where: { id },
     });
 
-    if (!trip) {
+    if (!trip || (trip.isDemo && !VTM_LIVE_CONFIG.isDemoModeEnabled())) {
       return res.status(404).json({ error: 'Trip not found.' });
     }
 

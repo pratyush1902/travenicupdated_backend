@@ -68,6 +68,21 @@ const VTM_LIVE_CONFIG = {
 
   // App release gate
   appPublished: parseBoolEnv('APP_PUBLISHED', false),
+
+  // Demo mode & dev simulator helpers
+  isDemoModeEnabled() {
+    return parseBoolEnv('DEMO_MODE', false);
+  },
+  getDemoFilter() {
+    return parseBoolEnv('DEMO_MODE', false) ? {} : { isDemo: false };
+  },
+  assertSafeDemoMode() {
+    if (process.env.NODE_ENV === 'production' && parseBoolEnv('DEMO_MODE', false)) {
+      throw new Error(
+        'FATAL STARTUP ERROR: DEMO_MODE=true is strictly forbidden when NODE_ENV=production. Set DEMO_MODE=false before starting in production.'
+      );
+    }
+  },
 };
 
 module.exports = VTM_LIVE_CONFIG;

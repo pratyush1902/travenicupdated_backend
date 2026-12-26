@@ -14,11 +14,13 @@ model State {
   country      String        @default("India")
   description  String?
   coverImage   String?       @map("imageUrl")
+  isDemo       Boolean       @default(false)
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   destinations Destination[]
   trips        Trip[]
 
+  @@index([isDemo])
   @@map("states")
 }
 
@@ -35,6 +37,7 @@ model Destination {
   checklistInfo    String?
   hubInfo          String?
   stateId          String
+  isDemo           Boolean            @default(false)
   createdAt        DateTime           @default(now())
   updatedAt        DateTime           @updatedAt
   ExclusiveListing ExclusiveListing[]
@@ -48,6 +51,7 @@ model Destination {
   places           Place[]
 
   @@unique([name, stateId])
+  @@index([isDemo])
   @@map("destinations")
 }
 
@@ -55,6 +59,7 @@ model Zone {
   id            String       @id @default(uuid())
   name          String
   destinationId String
+  isDemo        Boolean      @default(false)
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
   travelSpots   TravelSpot[]
@@ -62,6 +67,7 @@ model Zone {
   destination   Destination  @relation(fields: [destinationId], references: [id], onDelete: Cascade)
 
   @@unique([name, destinationId])
+  @@index([isDemo])
   @@map("zones")
 }
 
@@ -82,6 +88,7 @@ model Place {
   source        String        @default("manual") @db.VarChar(60)
   verifiedAt    DateTime?
   isActive      Boolean       @default(true)
+  isDemo        Boolean       @default(false)
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
   destination   Destination   @relation(fields: [destinationId], references: [id], onDelete: Cascade)
@@ -91,6 +98,7 @@ model Place {
   @@index([destinationId, category])
   @@index([latitude, longitude])
   @@index([verifiedAt])
+  @@index([isDemo])
   @@map("places")
 }
 
@@ -131,6 +139,7 @@ model TravelSpot {
   uniqueness             Float           @default(5.0)
   destinationId          String
   zoneId                 String?
+  isDemo                 Boolean         @default(false)
   createdAt              DateTime        @default(now())
   updatedAt              DateTime        @updatedAt
   activities             Activity[]
@@ -147,6 +156,7 @@ model TravelSpot {
 
   @@index([latitude])
   @@index([longitude])
+  @@index([isDemo])
   @@map("travel_spots")
 }
 
@@ -161,6 +171,7 @@ model Activity {
   imageUrl        String?
   vendorRequired  Boolean         @default(false)
   travelSpotId    String          @map("spot_id")
+  isDemo          Boolean         @default(false)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
   travelSpot      TravelSpot      @relation(fields: [travelSpotId], references: [id], onDelete: Cascade)
@@ -168,6 +179,7 @@ model Activity {
   cartItems       CartItem[]
   itineraryItems  ItineraryItem[]
 
+  @@index([isDemo])
   @@map("activities")
 }
 
@@ -216,6 +228,7 @@ model User {
   locationConsentAt      DateTime?
   locationConsentVersion String?              @db.VarChar(20)
   locationRevokedAt      DateTime?
+  isDemo                 Boolean              @default(false)
   TravelerDNAProfile     TravelerDNAProfile[]
   bookings               Booking[]
   cartItems              CartItem[]
@@ -231,6 +244,7 @@ model User {
   liveLocations          TripLiveLocation[]
   analyticsEvents        AnalyticsEvent[]
 
+  @@index([isDemo])
   @@map("users")
 }
 
@@ -308,6 +322,7 @@ model Trip {
   userId           String
   stateId          String?
   destinationId    String
+  isDemo           Boolean           @default(false)
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
   bookings         Booking[]
@@ -327,6 +342,7 @@ model Trip {
   state            State?            @relation(fields: [stateId], references: [id])
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([isDemo])
   @@map("trips")
 }
 
@@ -945,6 +961,7 @@ model ExclusiveListing {
   displayOrder     Int               @default(0)
   verifiedAt       DateTime?
   isActive         Boolean           @default(true)
+  isDemo           Boolean           @default(false)
   createdAt        DateTime          @default(now())
   updatedAt        DateTime
   destinations     Destination       @relation(fields: [destinationId], references: [id], onDelete: Cascade)
@@ -952,6 +969,7 @@ model ExclusiveListing {
   @@index([destinationId, isActive])
   @@index([latitude, longitude])
   @@index([verifiedAt])
+  @@index([isDemo])
 }
 
 model TravelerDNAAnswer {

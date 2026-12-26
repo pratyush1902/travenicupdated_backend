@@ -5,6 +5,7 @@ const { safeGet, safeSet, safeDel } = require('../config/redis');
 const crypto = require('crypto');
 const { AIValidationError, validateAndSanitizeItinerary, validateAndSanitizeDay } = require('./aiValidation');
 const { getPreferredSlot, haversineKm, isSpotClosedOn } = require('./itineraryPostProcess');
+const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
 
 // ─── Config ──────────────────────────────────────────────────────────────
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
@@ -1215,6 +1216,7 @@ async function executeConciergeTool(prisma, toolName, args, context = {}) {
     const where = {
       isActive: true,
       verifiedAt: { not: null },
+      ...VTM_LIVE_CONFIG.getDemoFilter(),
       ...(validCategory ? { category: validCategory } : {}),
     };
     if (destinationName) {
@@ -1274,7 +1276,7 @@ async function executeConciergeTool(prisma, toolName, args, context = {}) {
 
   if (toolName === 'search_travel_spots') {
     const { destinationName, searchQuery } = args || {};
-    const where = {};
+    const where = { ...VTM_LIVE_CONFIG.getDemoFilter() };
     if (destinationName) {
       where.destination = {
         name: { contains: destinationName, mode: 'insensitive' }
@@ -1394,7 +1396,7 @@ async function executeConciergeTool(prisma, toolName, args, context = {}) {
 
   if (toolName === 'search_activities') {
     const { destinationName, query } = args || {};
-    const where = { isBookable: true };
+    const where = { isBookable: true, ...VTM_LIVE_CONFIG.getDemoFilter() };
     if (destinationName) {
       where.travelSpot = {
         destination: { name: { contains: destinationName, mode: 'insensitive' } }
@@ -1443,7 +1445,7 @@ async function executeConciergeTool(prisma, toolName, args, context = {}) {
 
   if (toolName === 'list_verified_destinations') {
     const { query } = args || {};
-    const where = {};
+    const where = { ...VTM_LIVE_CONFIG.getDemoFilter() };
     if (query) {
       where.OR = [
         { name: { contains: query, mode: 'insensitive' } },

@@ -993,6 +993,7 @@ async function chatWithAssistant(req, res) {
       try {
         const activeTrip = await prisma.trip.findFirst({
           where: {
+            ...VTM_LIVE_CONFIG.getDemoFilter(),
             OR: [{ userId }, { members: { some: { userId } } }],
             status: { in: ['ONGOING', 'PLANNED', 'CONFIRMED'] },
           },
@@ -1185,7 +1186,7 @@ async function chatWithAssistant(req, res) {
 
     if (tripId) {
       trip = await prisma.trip.findFirst({
-        where: { id: tripId },
+        where: { id: tripId, ...VTM_LIVE_CONFIG.getDemoFilter() },
         include: {
           destination: { select: { id: true, name: true, description: true } },
           destinations: { include: { destination: { select: { id: true, name: true } } } },

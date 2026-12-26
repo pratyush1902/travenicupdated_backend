@@ -37,6 +37,7 @@ async function buildVtmContext(userId, preferredTripId = null) {
     const todayStart = getStartOfToday();
 
     const accessFilter = {
+        ...VTM_LIVE_CONFIG.getDemoFilter(),
         OR: [{ userId }, { members: { some: { userId } } }],
     };
 
@@ -248,7 +249,7 @@ async function buildVtmContext(userId, preferredTripId = null) {
     // Fetch database candidate spots in this destination (attractions, restaurants, markets, viewpoints)
     const candidateSpots = destinationId
         ? await prisma.travelSpot.findMany({
-            where: { destinationId },
+            where: { destinationId, ...VTM_LIVE_CONFIG.getDemoFilter() },
             select: {
                 id: true,
                 name: true,
@@ -640,6 +641,7 @@ async function replanDay(req, res) {
         const alternatives = await prisma.travelSpot.findMany({
             where: {
                 destinationId: ctx.destinationId,
+                ...VTM_LIVE_CONFIG.getDemoFilter(),
                 id: { notIn: ctx.blocks.map(b => b.spotId).filter(Boolean) },
             },
             select: {

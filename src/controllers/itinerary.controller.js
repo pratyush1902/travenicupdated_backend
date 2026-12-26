@@ -3,6 +3,9 @@ const { generateItineraryData, generateDaySlots, addSpotBlock, recalculateDayRou
 const logger = require('../utils/logger');
 const { addItineraryItemSchema, reorderItinerarySchema } = require('../utils/validators');
 const { getVirtualGuideAdvice } = require('../services/ai.service');
+const { syncExpiredTrips } = require('../utils/tripLifecycle');
+const { checkTripFeatureAccess } = require('../services/entitlement.service');
+const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
 
 // GET /trips/:id/itinerary — Fetch existing itinerary
 async function getTripItinerary(req, res) {
@@ -226,7 +229,7 @@ async function getDayGuide(req, res) {
 
       return {
         id: item.id,
-        name: spot?.name || item.activity?.name || 'Unknown Activity',
+        name: spot?.name || item.activity?.title || 'Unknown Activity',
         lat: spot?.latitude,
         lng: spot?.longitude,
         time: item.startTime,
@@ -234,20 +237,20 @@ async function getDayGuide(req, res) {
         description: spot?.description || item.activity?.description || item.notes,
         image: spot?.imageUrl || item.activity?.imageUrl || 'https://images.unsplash.com/photo-1596422846543-75c6fc18a593?w=800&q=80',
         bestVisitTime: spot?.bestTimeToVisit || 'Flexible',
-        entryFees: item.activity ? `₹${item.activity.price}` : (spot?.activities?.[0] ? `₹${spot.activities[0].price}` : 'Free'),
+        entryFees: item.activity ? `₹${item.activity.pricePerPerson}` : (spot?.activities?.[0] ? `₹${spot.activities[0].pricePerPerson}` : 'Free'),
         distanceFromPrev,
         transportMode,
         proTip: item.notes || 'Carry water and wear comfortable shoes.',
         activities: spot?.activities?.map(a => ({
           id: a.id,
-          name: a.name,
-          price: a.price,
+          title: a.title,
+          price: a.pricePerPerson,
           description: a.description,
           isBookable: a.isBookable
         })) || (item.activity ? [{
           id: item.activity.id,
-          name: item.activity.name,
-          price: item.activity.price,
+          title: item.activity.title,
+          price: item.activity.pricePerPerson,
           description: item.activity.description,
           isBookable: item.activity.isBookable
         }] : [])
@@ -277,92 +280,202 @@ async function getTodayTimeline(req, res) {
     // Normalize to start of today in local time for comparison
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
-
-    let activeDay = null;
-
-    if (id) {
-        // If specific tripId provided
-        activeDay = await prisma.tripDay.findFirst({
-            where: {
-                tripId: id,
-                date: { gte: today, lt: tomorrow }
-            },
-            include: {
-                trip: { include: { destination: { select: { name: true } } } },
-                itineraryItems: {
-                    orderBy: { orderIndex: 'asc' },
-                    include: {
-                        travelSpot: { select: { id: true, name: true, latitude: true, longitude: true, description: true, imageUrl: true } },
-                        activity: { select: { id: true, name: true, description: true, imageUrl: true } },
-                    },
-                }
-            }
-        });
-    } else {
-        // Find any active trip for this user that has a TripDay for today
-        activeDay = await prisma.tripDay.findFirst({
-            where: {
-                trip: { userId },
-                date: { gte: today, lt: tomorrow }
-            },
-            orderBy: { trip: { startDate: 'desc' } },
-            include: {
-                trip: { include: { destination: { select: { name: true } } } },
-                itineraryItems: {
-                    orderBy: { orderIndex: 'asc' },
-                    include: {
-                        travelSpot: { select: { id: true, name: true, latitude: true, longitude: true, description: true, imageUrl: true } },
-                        activity: { select: { id: true, name: true, description: true, imageUrl: true } },
-                    },
-                }
-            }
-        });
-    }
-
-    if (!activeDay) {
-        // If no day for today, check if there's at least an active trip to return basic info
-        const activeTrip = id ? await prisma.trip.findUnique({ where: { id }, include: { destination: true } }) : null;
-        
-        return res.status(200).json({ 
-          message: 'No activities scheduled for today.', 
-          trip: activeTrip ? { id: activeTrip.id, title: activeTrip.title, destination: activeTrip.destination.name } : null,
-          day: null,
-          timeline: [],
-          upcoming: []
-        });
-    }
-
-    if (activeDay.trip.userId !== userId && req.user.role !== 'ADMIN') {
-      return res.status(403).json({ error: 'Access denied.' });
-    }
-
-    // 3. Category into timeline and upcoming
     const currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    
-    const timeline = activeDay.itineraryItems.map(item => ({
-        id: item.id,
-        time: item.startTime,
-        endTime: item.endTime,
-        title: item.travelSpot?.name || item.activity?.name || 'Unknown Activity',
-        description: item.travelSpot?.description || item.activity?.description || item.notes,
-        image: item.travelSpot?.imageUrl || item.activity?.imageUrl,
-        type: item.travelSpotId ? 'spot' : 'activity',
-        isUpcoming: (item.startTime || '00:00') > currentTimeStr
-    }));
 
-    const upcoming = timeline.filter(item => item.isUpcoming);
+    // 1. Resolve Trip
+    await syncExpiredTrips({ userId });
+    let targetTrip = null;
+    if (id) {
+      targetTrip = await prisma.trip.findUnique({
+        where: { id },
+        include: { destination: { select: { name: true } } },
+      });
+      if (!targetTrip || (targetTrip.isDemo && !VTM_LIVE_CONFIG.isDemoModeEnabled())) return res.status(404).json({ error: 'Trip not found.' });
+      if (targetTrip.userId !== userId && req.user.role !== 'ADMIN') {
+        return res.status(403).json({ error: 'Access denied.' });
+      }
+    } else {
+      // Find ongoing trip first (never pick already-expired trips)
+      targetTrip = await prisma.trip.findFirst({
+        where: { userId, status: 'ONGOING', endDate: { gte: today }, ...VTM_LIVE_CONFIG.getDemoFilter() },
+        orderBy: { startDate: 'asc' },
+        include: { destination: { select: { name: true } } },
+      });
+      // Fallback to upcoming/active planned/confirmed/draft
+      if (!targetTrip) {
+        targetTrip = await prisma.trip.findFirst({
+          where: { userId, status: { in: ['PLANNED', 'CONFIRMED', 'DRAFT'] }, endDate: { gte: today }, ...VTM_LIVE_CONFIG.getDemoFilter() },
+          orderBy: { startDate: 'asc' },
+          include: { destination: { select: { name: true } } },
+        });
+      }
+    }
 
-    return res.status(200).json({
-      trip: { id: activeDay.trip.id, title: activeDay.trip.title, destination: activeDay.trip.destination.name },
-      day: {
-          id: activeDay.id,
-          number: activeDay.dayNumber,
-          date: activeDay.date
+    if (!targetTrip) {
+      return res.status(200).json({
+        message: 'No active or upcoming journeys found.',
+        trip: null,
+        day: null,
+        timeline: [],
+        upcoming: [],
+      });
+    }
+
+    // 2. ONLY look for day matching EXACTLY TODAY's date
+    let activeItinDay = await prisma.itineraryDay.findFirst({
+      where: {
+        tripId: targetTrip.id,
+        date: { gte: today, lt: tomorrow },
       },
-      timeline,
-      upcoming
+      include: {
+        newSlots: {
+          orderBy: { position: 'asc' },
+          include: {
+            blocks: {
+              orderBy: { orderIndex: 'asc' },
+              include: { spot: true, fromSpot: true, toSpot: true },
+            },
+          },
+        },
+      },
     });
 
+    let activeTripDay = null;
+    if (!activeItinDay) {
+      activeTripDay = await prisma.tripDay.findFirst({
+        where: {
+          tripId: targetTrip.id,
+          date: { gte: today, lt: tomorrow },
+        },
+        include: {
+          itineraryItems: {
+            orderBy: { orderIndex: 'asc' },
+            include: {
+              travelSpot: { select: { id: true, name: true, latitude: true, longitude: true, description: true, imageUrl: true } },
+              activity: { select: { id: true, name: true, description: true, imageUrl: true } },
+            },
+          },
+        },
+      });
+    }
+
+    // Calculate days until trip departure
+    let daysUntilTrip = null;
+    if (targetTrip.startDate) {
+      const tripStart = new Date(targetTrip.startDate);
+      const tripStartDateOnly = new Date(tripStart.getFullYear(), tripStart.getMonth(), tripStart.getDate());
+      const diffMs = tripStartDateOnly.getTime() - today.getTime();
+      daysUntilTrip = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+    }
+
+    // IF NO ACTIVE DAY TODAY (e.g. today is not within trip dates, or trip is not ongoing today):
+    // DO NOT return a future day as today! Return hasActiveDay: false and empty timeline
+    if (!activeItinDay && !activeTripDay) {
+      return res.status(200).json({
+        trip: {
+          id: targetTrip.id,
+          title: targetTrip.title,
+          destination: targetTrip.destination?.name || 'Your Route',
+          status: targetTrip.status,
+          startDate: targetTrip.startDate,
+          endDate: targetTrip.endDate,
+          travelerCount: targetTrip.travelerCount,
+        },
+        hasActiveDay: false,
+        day: null,
+        timeline: [],
+        upcoming: [],
+        daysUntilTrip,
+        message:
+          daysUntilTrip !== null && daysUntilTrip > 0
+            ? `Expedition starts in ${daysUntilTrip} day${daysUntilTrip > 1 ? 's' : ''} (${new Date(targetTrip.startDate).toLocaleDateString()}). Live VTM tracking is on standby.`
+            : 'No active expedition scheduled for today. Features are in standby.',
+      });
+    }
+
+    let timeline = [];
+    let selectedDayInfo = null;
+
+    // Check if activeItinDay has blocks
+    const itinBlocks = activeItinDay?.newSlots?.flatMap((s) => s.blocks) || [];
+    if (itinBlocks.length > 0) {
+      selectedDayInfo = {
+        id: activeItinDay.id,
+        number: activeItinDay.dayNumber,
+        date: activeItinDay.date,
+      };
+      timeline = itinBlocks.map((block) => ({
+        id: block.id,
+        time: block.startTime || '09:00',
+        endTime: block.endTime || null,
+        duration: block.duration,
+        title: block.title || block.spot?.name || 'Exploration Spot',
+        description: block.description || block.spot?.description || '',
+        image: block.spot?.imageUrl || null,
+        type: block.blockType === 'SPOT' || block.spotId ? 'spot' : 'activity',
+        spotId: block.spotId,
+        spotName: block.spot?.name,
+        latitude: block.spot?.latitude,
+        longitude: block.spot?.longitude,
+        entryFee: block.spot?.entryFee || 0,
+        isUpcoming: (block.startTime || '00:00') > currentTimeStr,
+        distanceKm: block.distanceKm,
+        travelTimeMinutes: block.travelTimeMinutes,
+        travelType: block.travelType,
+      }));
+    } else if (activeTripDay?.itineraryItems?.length > 0) {
+      selectedDayInfo = {
+        id: activeTripDay.id,
+        number: activeTripDay.dayNumber,
+        date: activeTripDay.date,
+      };
+      timeline = activeTripDay.itineraryItems.map((item) => ({
+        id: item.id,
+        time: item.startTime || '09:00',
+        endTime: item.endTime || null,
+        title: item.travelSpot?.name || item.activity?.title || item.activity?.name || 'Exploration Spot',
+        description: item.travelSpot?.description || item.activity?.description || item.notes || '',
+        image: item.travelSpot?.imageUrl || item.activity?.imageUrl || null,
+        type: item.travelSpotId ? 'spot' : 'activity',
+        spotId: item.travelSpotId,
+        spotName: item.travelSpot?.name,
+        latitude: item.travelSpot?.latitude,
+        longitude: item.travelSpot?.longitude,
+        entryFee: item.travelSpot?.entryFee || 0,
+        isUpcoming: (item.startTime || '00:00') > currentTimeStr,
+      }));
+    } else if (activeItinDay) {
+      selectedDayInfo = {
+        id: activeItinDay.id,
+        number: activeItinDay.dayNumber,
+        date: activeItinDay.date,
+      };
+    } else if (activeTripDay) {
+      selectedDayInfo = {
+        id: activeTripDay.id,
+        number: activeTripDay.dayNumber,
+        date: activeTripDay.date,
+      };
+    }
+
+    const upcoming = timeline.filter((item) => item.isUpcoming);
+
+    return res.status(200).json({
+      trip: {
+        id: targetTrip.id,
+        title: targetTrip.title,
+        destination: targetTrip.destination?.name || 'Your Route',
+        status: targetTrip.status,
+        startDate: targetTrip.startDate,
+        endDate: targetTrip.endDate,
+        travelerCount: targetTrip.travelerCount,
+      },
+      hasActiveDay: true,
+      day: selectedDayInfo,
+      timeline,
+      upcoming,
+      daysUntilTrip: 0,
+    });
   } catch (error) {
     logger.error('getTodayTimeline error:', error);
     return res.status(500).json({ error: 'Internal server error.' });
@@ -375,11 +488,6 @@ async function generateDaySlotsController(req, res) {
 
     if (!dayId) {
       return res.status(400).json({ error: 'Missing dayId parameter.' });
-    }
-
-    const lockCheck = await isItineraryLocked({ dayId });
-    if (lockCheck.locked) {
-      return res.status(400).json({ error: lockCheck.reason });
     }
 
     const slots = await generateDaySlots(dayId);
@@ -402,11 +510,6 @@ async function addSpotBlockController(req, res) {
       return res.status(400).json({ 
         error: 'Missing required parameters. Provide spot_id and either slot_id OR (day_id and slot_type).' 
       });
-    }
-
-    const lockCheck = await isItineraryLocked({ dayId: day_id, slotId: slot_id });
-    if (lockCheck.locked) {
-      return res.status(400).json({ error: lockCheck.reason });
     }
 
     const updatedSlot = await addSpotBlock(slot_id, spot_id, day_id, slot_type);
@@ -436,11 +539,6 @@ async function recalculateDayRoutesController(req, res) {
 
     if (!dayId) {
       return res.status(400).json({ error: 'Missing dayId parameter.' });
-    }
-
-    const lockCheck = await isItineraryLocked({ dayId });
-    if (lockCheck.locked) {
-      return res.status(400).json({ error: lockCheck.reason });
     }
 
     const report = await recalculateDayRoutes(dayId);
@@ -517,11 +615,6 @@ async function reorderBlocks(req, res) {
 
     if (!block_id || new_position === undefined) {
       return res.status(400).json({ error: 'Missing block_id or new_position.' });
-    }
-
-    const lockCheck = await isItineraryLocked({ blockId: block_id, slotId: target_slot_id });
-    if (lockCheck.locked) {
-      return res.status(400).json({ error: lockCheck.reason });
     }
 
     const targetBlock = await prisma.block.findUnique({
@@ -611,11 +704,6 @@ async function removeBlockController(req, res) {
     const { id } = req.params;
     if (!id) return res.status(400).json({ error: 'Missing block id.' });
 
-    const lockCheck = await isItineraryLocked({ blockId: id });
-    if (lockCheck.locked) {
-      return res.status(400).json({ error: lockCheck.reason });
-    }
-
     await removeBlock(id);
     return res.status(200).json({ message: 'Block removed successfully.' });
   } catch (error) {
@@ -632,13 +720,33 @@ async function addActivityBlockController(req, res) {
       return res.status(400).json({ error: 'Missing slotId or activityId.' });
     }
 
-    const lockCheck = await isItineraryLocked({ slotId });
-    if (lockCheck.locked) {
-      return res.status(400).json({ error: lockCheck.reason });
-    }
-
     const updatedSlot = await addActivityBlock(slotId, activityId);
     
+    // Create PENDING Booking
+    const day = await prisma.itineraryDay.findUnique({
+      where: { id: updatedSlot.dayId },
+      include: { trip: true }
+    });
+    const activity = await prisma.activity.findUnique({ where: { id: activityId } });
+    
+    if (day && day.trip && activity) {
+      const existingBooking = await prisma.booking.findFirst({
+         where: { tripId: day.trip.id, activityId: activity.id, status: 'PENDING' }
+      });
+      if (!existingBooking) {
+         await prisma.booking.create({
+            data: {
+               tripId: day.trip.id,
+               activityId: activity.id,
+               userId: req.user.userId,
+               numberOfPersons: day.trip.travelerCount || 1,
+               totalAmount: activity.price * (day.trip.travelerCount || 1),
+               status: 'PENDING'
+            }
+         });
+      }
+    }
+
     await recalculateDayRoutes(updatedSlot.dayId);
     return res.status(200).json({
       message: 'Activity added successfully.',
@@ -655,10 +763,14 @@ async function rescheduleDayFromNow(req, res) {
     const { dayId, startTime } = req.body;
     if (!dayId) return res.status(400).json({ error: 'Missing dayId.' });
 
-    const lockCheck = await isItineraryLocked({ dayId });
-    if (lockCheck.locked) {
-      return res.status(400).json({ error: lockCheck.reason });
-    }
+    const day = await prisma.itineraryDay.findUnique({
+      where: { id: dayId },
+      select: { tripId: true },
+    });
+    if (!day) return res.status(404).json({ error: 'Day not found.' });
+
+    const featureGate = await checkTripFeatureAccess(req.user.userId, day.tripId, 'Live Day Rescheduling');
+    if (!featureGate.allowed) return res.status(featureGate.status).json(featureGate.body);
 
     let startMinutes = 540; // 9:00 AM default
     if (startTime) {
@@ -700,56 +812,6 @@ async function getGuideAdvice(req, res) {
   } catch (error) {
     logger.error('getGuideAdvice error:', error);
     return res.status(500).json({ error: 'Internal server error.' });
-  }
-}
-
-// Helper to check if a day or trip itinerary is locked (has passed)
-async function isItineraryLocked({ dayId, slotId, blockId }) {
-  try {
-    let day = null;
-    
-    if (dayId) {
-      day = await prisma.itineraryDay.findUnique({
-        where: { id: dayId },
-        include: { trip: true }
-      });
-    } else if (slotId) {
-      const slot = await prisma.slot.findUnique({
-        where: { id: slotId },
-        include: { day: { include: { trip: true } } }
-      });
-      day = slot?.day;
-    } else if (blockId) {
-      const block = await prisma.block.findUnique({
-        where: { id: blockId },
-        include: { slot: { include: { day: { include: { trip: true } } } } }
-      });
-      day = block?.slot?.day;
-    }
-
-    if (!day || !day.trip) return { locked: false };
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const tripEnd = new Date(day.trip.endDate);
-    tripEnd.setHours(0, 0, 0, 0);
-
-    if (today > tripEnd) {
-      return { locked: true, reason: 'This trip is completed ("Done & Dusted") and cannot be modified.' };
-    }
-
-    const dayDate = new Date(day.date);
-    dayDate.setHours(0, 0, 0, 0);
-
-    if (dayDate < today) {
-      return { locked: true, reason: 'This itinerary day has passed and cannot be modified.' };
-    }
-
-    return { locked: false };
-  } catch (err) {
-    logger.error('isItineraryLocked check error:', err);
-    return { locked: false };
   }
 }
 

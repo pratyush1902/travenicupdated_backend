@@ -276,6 +276,7 @@ async function inferDestinationFromCoords(lat, lng) {
       where: {
         isActive: true,
         verifiedAt: { not: null },
+        ...VTM_LIVE_CONFIG.getDemoFilter(),
         latitude: { gte: lat - delta, lte: lat + delta },
         longitude: { gte: lng - delta, lte: lng + delta },
         NOT: { AND: [{ latitude: 0 }, { longitude: 0 }] },
@@ -289,6 +290,7 @@ async function inferDestinationFromCoords(lat, lng) {
     }),
     prisma.travelSpot.findFirst({
       where: {
+        ...VTM_LIVE_CONFIG.getDemoFilter(),
         latitude: { gte: lat - delta, lte: lat + delta },
         longitude: { gte: lng - delta, lte: lng + delta },
         NOT: { AND: [{ latitude: 0 }, { longitude: 0 }] },
@@ -304,6 +306,7 @@ async function inferDestinationFromCoords(lat, lng) {
       where: {
         isActive: true,
         verifiedAt: { not: null },
+        ...VTM_LIVE_CONFIG.getDemoFilter(),
         latitude: { gte: lat - delta, lte: lat + delta },
         longitude: { gte: lng - delta, lte: lng + delta },
       },
@@ -356,26 +359,26 @@ async function geocodePlaceName(placeQuery) {
 
   // 1. Check Travenic Destination (exact first, then partial)
   let destMatch = await prisma.destination.findFirst({
-    where: { name: { equals: clean, mode: 'insensitive' } },
+    where: { ...VTM_LIVE_CONFIG.getDemoFilter(), name: { equals: clean, mode: 'insensitive' } },
     select: {
       id: true,
       name: true,
       state: { select: { name: true } },
-      travelSpots: { select: { latitude: true, longitude: true }, take: 50 },
-      places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 50 },
-      ExclusiveListing: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 25 },
+      travelSpots: { where: VTM_LIVE_CONFIG.getDemoFilter(), select: { latitude: true, longitude: true }, take: 50 },
+      places: { where: { isActive: true, verifiedAt: { not: null }, ...VTM_LIVE_CONFIG.getDemoFilter() }, select: { latitude: true, longitude: true }, take: 50 },
+      ExclusiveListing: { where: { isActive: true, verifiedAt: { not: null }, ...VTM_LIVE_CONFIG.getDemoFilter() }, select: { latitude: true, longitude: true }, take: 25 },
     },
   });
   if (!destMatch) {
     destMatch = await prisma.destination.findFirst({
-      where: { name: { contains: clean, mode: 'insensitive' } },
+      where: { ...VTM_LIVE_CONFIG.getDemoFilter(), name: { contains: clean, mode: 'insensitive' } },
       select: {
         id: true,
         name: true,
         state: { select: { name: true } },
-        travelSpots: { select: { latitude: true, longitude: true }, take: 50 },
-        places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 50 },
-        ExclusiveListing: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 25 },
+        travelSpots: { where: VTM_LIVE_CONFIG.getDemoFilter(), select: { latitude: true, longitude: true }, take: 50 },
+        places: { where: { isActive: true, verifiedAt: { not: null }, ...VTM_LIVE_CONFIG.getDemoFilter() }, select: { latitude: true, longitude: true }, take: 50 },
+        ExclusiveListing: { where: { isActive: true, verifiedAt: { not: null }, ...VTM_LIVE_CONFIG.getDemoFilter() }, select: { latitude: true, longitude: true }, take: 25 },
       },
     });
   }
@@ -400,38 +403,38 @@ async function geocodePlaceName(placeQuery) {
 
   // 2. Check Travenic Zone (areas / hubs within destinations)
   let zoneMatch = await prisma.zone.findFirst({
-    where: { name: { equals: clean, mode: 'insensitive' } },
+    where: { ...VTM_LIVE_CONFIG.getDemoFilter(), name: { equals: clean, mode: 'insensitive' } },
     select: {
       id: true,
       name: true,
       destinationId: true,
-      travelSpots: { select: { latitude: true, longitude: true }, take: 30 },
-      places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 30 },
+      travelSpots: { where: VTM_LIVE_CONFIG.getDemoFilter(), select: { latitude: true, longitude: true }, take: 30 },
+      places: { where: { isActive: true, verifiedAt: { not: null }, ...VTM_LIVE_CONFIG.getDemoFilter() }, select: { latitude: true, longitude: true }, take: 30 },
       destination: {
         select: {
           name: true,
           state: { select: { name: true } },
-          travelSpots: { select: { latitude: true, longitude: true }, take: 30 },
-          places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 30 },
+          travelSpots: { where: VTM_LIVE_CONFIG.getDemoFilter(), select: { latitude: true, longitude: true }, take: 30 },
+          places: { where: { isActive: true, verifiedAt: { not: null }, ...VTM_LIVE_CONFIG.getDemoFilter() }, select: { latitude: true, longitude: true }, take: 30 },
         },
       },
     },
   });
   if (!zoneMatch) {
     zoneMatch = await prisma.zone.findFirst({
-      where: { name: { contains: clean, mode: 'insensitive' } },
+      where: { ...VTM_LIVE_CONFIG.getDemoFilter(), name: { contains: clean, mode: 'insensitive' } },
       select: {
         id: true,
         name: true,
         destinationId: true,
-        travelSpots: { select: { latitude: true, longitude: true }, take: 30 },
-        places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 30 },
+        travelSpots: { where: VTM_LIVE_CONFIG.getDemoFilter(), select: { latitude: true, longitude: true }, take: 30 },
+        places: { where: { isActive: true, verifiedAt: { not: null }, ...VTM_LIVE_CONFIG.getDemoFilter() }, select: { latitude: true, longitude: true }, take: 30 },
         destination: {
           select: {
             name: true,
             state: { select: { name: true } },
-            travelSpots: { select: { latitude: true, longitude: true }, take: 30 },
-            places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 30 },
+            travelSpots: { where: VTM_LIVE_CONFIG.getDemoFilter(), select: { latitude: true, longitude: true }, take: 30 },
+            places: { where: { isActive: true, verifiedAt: { not: null }, ...VTM_LIVE_CONFIG.getDemoFilter() }, select: { latitude: true, longitude: true }, take: 30 },
           },
         },
       },
@@ -460,6 +463,7 @@ async function geocodePlaceName(placeQuery) {
     where: {
       isActive: true,
       verifiedAt: { not: null },
+      ...VTM_LIVE_CONFIG.getDemoFilter(),
       name: { contains: clean, mode: 'insensitive' },
       NOT: { AND: [{ latitude: 0 }, { longitude: 0 }] },
     },
@@ -487,6 +491,7 @@ async function geocodePlaceName(placeQuery) {
 
   const spotMatch = await prisma.travelSpot.findFirst({
     where: {
+      ...VTM_LIVE_CONFIG.getDemoFilter(),
       name: { contains: clean, mode: 'insensitive' },
       NOT: { AND: [{ latitude: 0 }, { longitude: 0 }] },
     },
@@ -516,6 +521,7 @@ async function geocodePlaceName(placeQuery) {
     where: {
       isActive: true,
       verifiedAt: { not: null },
+      ...VTM_LIVE_CONFIG.getDemoFilter(),
       name: { contains: clean, mode: 'insensitive' },
       latitude: { not: null },
       longitude: { not: null },
@@ -941,6 +947,7 @@ async function searchTravenicDatabase({ category, query, lat = null, lng = null,
       category,
       isActive: true,
       verifiedAt: { not: null },
+      ...VTM_LIVE_CONFIG.getDemoFilter(),
       NOT: { AND: [{ latitude: 0 }, { longitude: 0 }] },
     };
 
@@ -1015,6 +1022,7 @@ async function searchTravenicDatabase({ category, query, lat = null, lng = null,
 
     const spotWhere = {
       type: { in: spotTypesMap[category] },
+      ...VTM_LIVE_CONFIG.getDemoFilter(),
       NOT: { AND: [{ latitude: 0 }, { longitude: 0 }] },
     };
     if (hasOrigin) {
@@ -1129,6 +1137,7 @@ async function searchTravenicDatabase({ category, query, lat = null, lng = null,
       where: {
         isActive: true,
         verifiedAt: { not: null },
+        ...VTM_LIVE_CONFIG.getDemoFilter(),
         category: { in: exCats },
         ...(destinationId
           ? { destinationId }

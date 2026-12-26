@@ -3,6 +3,9 @@ const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const logger = require('../utils/logger');
+const { syncExpiredTrips } = require('../utils/tripLifecycle');
+const { checkTripFeatureAccess } = require('../services/entitlement.service');
+const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
 
 // ╔══════════════════════════════════════════════════════════════════════╗
 // ║  FEATURE 1: REAL DASHBOARD STATS                                    ║
@@ -11,6 +14,7 @@ const logger = require('../utils/logger');
 async function getDashboardStats(req, res) {
   try {
     const userId = req.user.userId;
+    await syncExpiredTrips({ userId });
 
     const [totalTrips, completedTrips, ongoingTrips, spotVisitCount, statesExplored, aiGenerations, totalNotes] = await Promise.all([
       prisma.trip.count({ where: { userId } }),
@@ -131,6 +135,9 @@ async function createShareLink(req, res) {
 
     const trip = await prisma.trip.findFirst({ where: { id: tripId, userId } });
     if (!trip) return res.status(404).json({ error: 'Trip not found.' });
+
+    const featureGate = await checkTripFeatureAccess(userId, tripId, 'Live Trip Share Link');
+    if (!featureGate.allowed) return res.status(featureGate.status).json(featureGate.body);
 
     // Generate unique token
     const token = crypto.randomBytes(32).toString('hex');
@@ -455,7 +462,7 @@ async function getTripBudget(req, res) {
 
     const trip = await prisma.trip.findUnique({
       where: { id: tripId },
-      select: { totalBudget: true, travelerCount: true },
+      select: { totalBudget: true, travelerCount: true, aiBudgetEstimate: true },
     });
 
     if (!trip) return res.status(404).json({ error: 'Trip not found.' });
@@ -476,6 +483,19 @@ async function getTripBudget(req, res) {
     const entryFeeEstimate = blocks.reduce((sum, b) => sum + (b.spot?.entryFee || 0), 0) * (trip.travelerCount || 1);
     const totalEstimated = activitySpending + entryFeeEstimate;
 
+    // Actuals: logged expenses mapped onto the 5 AI budget categories
+    const expenses = await prisma.expense.findMany({
+      where: { tripId },
+      select: { amount: true, category: true },
+    });
+    const expensesByCategory = {};
+    let expensesTotal = 0;
+    for (const e of expenses) {
+      const cat = mapExpenseCategory(e.category);
+      expensesByCategory[cat] = (expensesByCategory[cat] || 0) + e.amount;
+      expensesTotal += e.amount;
+    }
+
     return res.json({
       budget: trip.totalBudget || 0,
       spent: {
@@ -485,11 +505,24 @@ async function getTripBudget(req, res) {
       },
       percentage: trip.totalBudget > 0 ? Math.round((totalEstimated / trip.totalBudget) * 100) : 0,
       perPerson: trip.travelerCount > 0 ? Math.round(totalEstimated / trip.travelerCount) : totalEstimated,
+      aiEstimate: trip.aiBudgetEstimate || null,
+      expensesByCategory,
+      expensesTotal,
     });
   } catch (error) {
     logger.error('getTripBudget error:', error);
     return res.status(500).json({ error: 'Failed to load budget.' });
   }
+}
+
+// Map free-form expense categories onto the AI budget's 5 fixed categories
+function mapExpenseCategory(raw) {
+  const c = String(raw || '').toLowerCase();
+  if (/hotel|stay|accommodation|hostel|lodge|homestay|room/.test(c)) return 'Accommodation';
+  if (/food|meal|restaurant|cafe|snack|drink|breakfast|lunch|dinner/.test(c)) return 'Food';
+  if (/transport|taxi|cab|fuel|bus|train|flight|auto|petrol|parking|toll/.test(c)) return 'Local Transport';
+  if (/activity|ticket|entry|tour|adventure|experience|guide/.test(c)) return 'Activities & Entry Fees';
+  return 'Shopping & Misc';
 }
 
 async function updateTripBudget(req, res) {
@@ -604,7 +637,7 @@ async function exploreDestinations(req, res) {
     const { search, stateId, type, page = 1, limit = 12 } = req.query;
     const skip = (parseInt(page) - 1) * parseInt(limit);
 
-    const where = {};
+    const where = { ...VTM_LIVE_CONFIG.getDemoFilter() };
     if (search) where.name = { contains: search, mode: 'insensitive' };
     if (stateId) where.stateId = stateId;
     if (type) where.type = type;
@@ -614,7 +647,7 @@ async function exploreDestinations(req, res) {
         where,
         include: {
           state: { select: { name: true } },
-          _count: { select: { travelSpots: true } },
+          _count: { select: { travelSpots: { where: VTM_LIVE_CONFIG.getDemoFilter() } } },
         },
         orderBy: { priorityScore: 'desc' },
         skip,
@@ -650,6 +683,7 @@ async function explorePopularSpots(req, res) {
     const { limit = 12 } = req.query;
 
     const spots = await prisma.travelSpot.findMany({
+      where: VTM_LIVE_CONFIG.getDemoFilter(),
       orderBy: { priorityScore: 'desc' },
       take: parseInt(limit),
       select: {
@@ -688,8 +722,7 @@ async function getTripTransport(req, res) {
             vehicleModel: true,
             provider: true
           }
-        },
-        booking: true
+        }
       }
     });
 
@@ -703,16 +736,10 @@ async function getTripTransport(req, res) {
         cabProvider: null,
         cabDetails: null,
         estimatedCost: 0,
-        isPaid: false,
-        paymentStatus: 'PENDING'
       });
     }
 
-    return res.json({
-      ...transport,
-      isPaid: transport.booking?.status === 'PAID',
-      paymentStatus: transport.booking?.status || 'PENDING'
-    });
+    return res.json(transport);
   } catch (error) {
     logger.error('getTripTransport error:', error);
     return res.status(500).json({ error: 'Failed to load transport details.' });
@@ -756,75 +783,42 @@ async function updateTripTransport(req, res) {
 
 async function getTransportMarketplace(req, res) {
   try {
-    const { city, type, tripId } = req.query;
+    const { city, type } = req.query;
 
     const vehicles = await prisma.vehicleModel.findMany({
       where: type ? { type } : {},
       include: {
         listings: {
-          where: city ? {
-            status: 'AVAILABLE',
-            provider: {
-              city: {
-                equals: city,
-                mode: 'insensitive'
-              }
-            }
-          } : { status: 'AVAILABLE' },
+          where: { status: 'AVAILABLE' },
           include: { provider: true },
           orderBy: { pricePerDay: 'asc' },
         }
       }
     });
 
-    let pickupPoints = [
-      { id: 'airport', name: 'Airport' },
-      { id: 'railway', name: 'Railway Station' },
-      { id: 'bus', name: 'Bus Stand' },
-      { id: 'hotel', name: 'Your Hotel (Doorstep)' }
-    ];
-
-    if (tripId) {
-      const trip = await prisma.trip.findUnique({
-        where: { id: tripId },
-        select: { destinationId: true }
-      });
-
-      if (trip?.destinationId) {
-        const spots = await prisma.travelSpot.findMany({
-          where: { destinationId: trip.destinationId },
-          select: { id: true, name: true },
-          take: 10
-        });
-        pickupPoints = [...pickupPoints, ...spots];
-      }
-    }
-
     // Transform for aggregation
-    const marketplace = vehicles
-      .map(v => ({
-        id: v.id,
-        name: v.name,
-        type: v.type,
-        imageUrl: v.imageUrl,
-        description: v.description,
-        listings: v.listings.map(l => ({
-          id: l.id,
-          price: l.pricePerDay,
-          provider: {
-            id: l.provider.id,
-            name: l.provider.name,
-            phone: l.provider.phone,
-            rating: l.provider.rating,
-            city: l.provider.city
-          }
-        })),
-        startingPrice: v.listings.length > 0 ? v.listings[0].pricePerDay : null,
-        vendorCount: v.listings.length
-      }))
-      .filter(v => v.listings.length > 0);
+    const marketplace = vehicles.map(v => ({
+      id: v.id,
+      name: v.name,
+      type: v.type,
+      imageUrl: v.imageUrl,
+      description: v.description,
+      listings: v.listings.map(l => ({
+        id: l.id,
+        price: l.pricePerDay,
+        provider: {
+          id: l.provider.id,
+          name: l.provider.name,
+          phone: l.provider.phone,
+          rating: l.provider.rating,
+          city: l.provider.city
+        }
+      })),
+      startingPrice: v.listings.length > 0 ? v.listings[0].pricePerDay : null,
+      vendorCount: v.listings.length
+    }));
 
-    return res.json({ marketplace, pickupPoints });
+    return res.json({ marketplace });
   } catch (error) {
     logger.error('getTransportMarketplace error:', error);
     return res.status(500).json({ error: 'Failed to load marketplace.' });

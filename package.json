@@ -9,8 +9,12 @@
     "test:ai": "node src/tests/ai.golden.test.js",
     "test:phase1": "node src/tests/location.phase1.test.js",
     "test:phase2": "node src/tests/nearby.phase2.test.js",
+    "test:admin": "node src/tests/places.admin.test.js",
     "db:seed": "tsx prisma/seed.ts",
     "seed": "tsx prisma/seed.ts",
+    "test:demo": "node src/tests/demo.part2.test.js",
+    "demo:seed": "node prisma/seed-demo.js",
+    "demo:clean": "node prisma/seed-demo.js --clean",
     "db:migrate": "npx prisma migrate dev",
     "db:studio": "npx prisma studio"
   },

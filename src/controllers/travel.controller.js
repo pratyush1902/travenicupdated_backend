@@ -1,14 +1,16 @@
 const prisma = require('../config/database');
 const logger = require('../utils/logger');
 const { calculateDistance } = require('../utils/clusterSpots');
+const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
 
 // GET /states
 async function getStates(req, res) {
   try {
     const states = await prisma.state.findMany({
+      where: VTM_LIVE_CONFIG.getDemoFilter(),
       orderBy: { name: 'asc' },
       include: {
-        _count: { select: { destinations: true } },
+        _count: { select: { destinations: { where: VTM_LIVE_CONFIG.getDemoFilter() } } },
       },
     });
 
@@ -33,14 +35,14 @@ async function getStates(req, res) {
 async function getDestinations(req, res) {
   try {
     const { stateId } = req.query;
-    const where = stateId ? { stateId } : {};
+    const where = { ...VTM_LIVE_CONFIG.getDemoFilter(), ...(stateId ? { stateId } : {}) };
 
     const destinations = await prisma.destination.findMany({
       where,
       orderBy: { priorityScore: 'desc' },
       include: {
         state: { select: { id: true, name: true, code: true } },
-        _count: { select: { travelSpots: true } },
+        _count: { select: { travelSpots: { where: VTM_LIVE_CONFIG.getDemoFilter() } } },
       },
     });
 
@@ -55,6 +57,9 @@ async function getDestinations(req, res) {
         priority_score: d.priorityScore,
         description: d.description,
         image: d.heroImage, // Alias as 'image'
+        budgetInfo: d.budgetInfo,
+        checklistInfo: d.checklistInfo,
+        hubInfo: d.hubInfo,
         state: d.state,
         spotCount: d._count.travelSpots,
       })),
@@ -69,7 +74,7 @@ async function getDestinations(req, res) {
 async function getSpots(req, res) {
   try {
     const { destination_id } = req.query;
-    const where = destination_id ? { destinationId: destination_id } : {};
+    const where = { ...VTM_LIVE_CONFIG.getDemoFilter(), ...(destination_id ? { destinationId: destination_id } : {}) };
 
     const spots = await prisma.travelSpot.findMany({
       where,
@@ -110,11 +115,12 @@ async function getSpotsByDestination(req, res) {
   try {
     const { id } = req.params;
 
-    const destination = await prisma.destination.findUnique({
-      where: { id },
+    const destination = await prisma.destination.findFirst({
+      where: { id, ...VTM_LIVE_CONFIG.getDemoFilter() },
       include: {
         state: { select: { id: true, name: true } },
         travelSpots: {
+          where: VTM_LIVE_CONFIG.getDemoFilter(),
           orderBy: { priorityScore: 'desc' },
           include: {
             _count: { select: { activities: true } },
@@ -164,11 +170,12 @@ async function getSpotById(req, res) {
   try {
     const { id } = req.params;
 
-    const spot = await prisma.travelSpot.findUnique({
-      where: { id },
+    const spot = await prisma.travelSpot.findFirst({
+      where: { id, ...VTM_LIVE_CONFIG.getDemoFilter() },
       include: {
         destination: { select: { name: true } },
         activities: {
+          where: VTM_LIVE_CONFIG.getDemoFilter(),
           orderBy: { name: 'asc' }
         }
       }
@@ -249,36 +256,70 @@ async function getSpotById(req, res) {
   }
 }
 
+function formatActivity(a) {
+  return {
+    id: a.id,
+    title: a.name,
+    description: a.description,
+    pricePerPerson: a.price,
+    isBookable: a.isBookable,
+    durationMinutes: a.durationMinutes,
+    difficulty: a.difficulty,
+    imageUrl: a.imageUrl,
+    travelSpot: a.travelSpot,
+  };
+}
+
 // GET /activities?spotId=
 async function getActivities(req, res) {
   try {
     const { spotId } = req.query;
-    const where = spotId ? { travelSpotId: spotId } : {};
+    const where = { ...VTM_LIVE_CONFIG.getDemoFilter(), ...(spotId ? { travelSpotId: spotId } : {}) };
 
     const activities = await prisma.activity.findMany({
       where,
       orderBy: { name: 'asc' },
       include: {
-        travelSpot: { select: { id: true, name: true } },
+        travelSpot: { select: { id: true, name: true, slug: true } },
       },
     });
 
     return res.status(200).json({
       count: activities.length,
-      activities: activities.map((a) => ({
-        id: a.id,
-        title: a.name,
-        description: a.description,
-        pricePerPerson: a.price,
-        isBookable: a.isBookable,
-        durationMinutes: a.durationMinutes,
-        difficulty: a.difficulty,
-        imageUrl: a.imageUrl,
-        travelSpot: a.travelSpot,
-      })),
+      activities: activities.map(formatActivity),
     });
   } catch (error) {
     logger.error('getActivities error:', error);
+    return res.status(500).json({ error: 'Internal server error.' });
+  }
+}
+
+// GET /activities/:id
+async function getActivityById(req, res) {
+  try {
+    const { id } = req.params;
+
+    const activity = await prisma.activity.findUnique({
+      where: { id },
+      include: {
+        travelSpot: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            destination: { select: { id: true, name: true } },
+          },
+        },
+      },
+    });
+
+    if (!activity) {
+      return res.status(404).json({ error: 'Activity not found.' });
+    }
+
+    return res.status(200).json({ activity: formatActivity(activity) });
+  } catch (error) {
+    logger.error('getActivityById error:', error);
     return res.status(500).json({ error: 'Internal server error.' });
   }
 }
@@ -288,11 +329,12 @@ async function getSpotBySlug(req, res) {
   try {
     const { slug } = req.params;
 
-    const spot = await prisma.travelSpot.findUnique({
-      where: { slug },
+    const spot = await prisma.travelSpot.findFirst({
+      where: { slug, ...VTM_LIVE_CONFIG.getDemoFilter() },
       include: {
         destination: { select: { name: true } },
         activities: {
+          where: VTM_LIVE_CONFIG.getDemoFilter(),
           orderBy: { name: 'asc' }
         }
       }
@@ -359,8 +401,8 @@ async function getNearbySpots(req, res) {
   try {
     const { id } = req.params;
 
-    const spot = await prisma.travelSpot.findUnique({
-      where: { id },
+    const spot = await prisma.travelSpot.findFirst({
+      where: { id, ...VTM_LIVE_CONFIG.getDemoFilter() },
     });
 
     if (!spot) {
@@ -374,6 +416,7 @@ async function getNearbySpots(req, res) {
     const nearbySpots = await prisma.travelSpot.findMany({
       where: {
         id: { not: spot.id },
+        ...VTM_LIVE_CONFIG.getDemoFilter(),
         latitude: {
           gte: spot.latitude - latDelta,
           lte: spot.latitude + latDelta,
@@ -444,7 +487,7 @@ async function getNearbySpotsByCoords(req, res) {
         where: { tripDay: { tripId } },
         select: { travelSpotId: true }
       });
-      
+
       const tripBlocks = await prisma.block.findMany({
         where: { slot: { day: { tripId } } },
         select: { spotId: true }
@@ -466,6 +509,7 @@ async function getNearbySpotsByCoords(req, res) {
     const nearbySpots = await prisma.travelSpot.findMany({
       where: {
         id: { notIn: excludedSpotIds },
+        ...VTM_LIVE_CONFIG.getDemoFilter(),
         latitude: {
           gte: latitude - delta,
           lte: latitude + delta,
@@ -519,41 +563,6 @@ async function getNearbySpotsByCoords(req, res) {
   }
 }
 
-// GET /activities/:id
-async function getActivityById(req, res) {
-  try {
-    const { id } = req.params;
-
-    const activity = await prisma.activity.findUnique({
-      where: { id },
-      include: {
-        travelSpot: { select: { id: true, name: true, slug: true } },
-      },
-    });
-
-    if (!activity) {
-      return res.status(404).json({ error: 'Activity not found.' });
-    }
-
-    return res.status(200).json({
-      activity: {
-        id: activity.id,
-        title: activity.name,
-        description: activity.description,
-        pricePerPerson: activity.price,
-        isBookable: activity.isBookable,
-        durationMinutes: activity.durationMinutes,
-        difficulty: activity.difficulty,
-        imageUrl: activity.imageUrl,
-        travelSpot: activity.travelSpot,
-      }
-    });
-  } catch (error) {
-    logger.error('getActivityById error:', error);
-    return res.status(500).json({ error: 'Internal server error.' });
-  }
-}
-
 module.exports = {
   getStates,
   getDestinations,
@@ -566,4 +575,3 @@ module.exports = {
   getNearbySpots,
   getNearbySpotsByCoords,
 };
-

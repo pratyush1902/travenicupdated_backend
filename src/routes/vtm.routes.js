@@ -32,4 +32,11 @@ router.post('/chat', aiBurstLimiter, chat);
 router.post('/replan-day', aiBurstLimiter, replanDay);
 router.post('/replan-day/apply', applyReplan);
 
+// Development-only Live Simulator (NEVER mounted in production)
+if (process.env.NODE_ENV !== 'production') {
+  const { getSimulatorPresets, applySimulatedState } = require('../controllers/vtmDev.controller');
+  router.get('/dev/simulator/presets', getSimulatorPresets);
+  router.post('/dev/simulator', applySimulatedState);
+}
+
 module.exports = router;

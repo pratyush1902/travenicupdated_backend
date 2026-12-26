@@ -2,6 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../config/database');
+const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
 
 router.get('/', async (req, res, next) => {
   try {
@@ -15,6 +16,7 @@ router.get('/', async (req, res, next) => {
       destinationId,
       isActive: true,
       verifiedAt: { not: null },
+      ...VTM_LIVE_CONFIG.getDemoFilter(),
     };
 
     if (category) {
