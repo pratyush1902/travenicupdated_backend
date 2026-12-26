@@ -17,6 +17,27 @@ const MODEL_CHAIN = [
   'qwen/qwen3.8-27b',
 ];
 
+// Confirmed tool-calling capable models on Groq
+const TOOL_CAPABLE_MODELS = new Set([
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'qwen/qwen3.8-27b',
+  'qwen/qwen3-32b',
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+]);
+
+function supportsToolCalling(modelId) {
+  if (!modelId || typeof modelId !== 'string') return false;
+  return TOOL_CAPABLE_MODELS.has(modelId.trim());
+}
+
+function filterToolCapableModels(chain = MODEL_CHAIN) {
+  return (Array.isArray(chain) ? chain : []).filter((m) => supportsToolCalling(m));
+}
+
 const GROQ_TIMEOUT_MS = 60000;
 
 const CACHE_TTL = 86400; // 24 hours
@@ -930,7 +951,48 @@ async function callGroqValidated(messages, { userId, params, validate, signal })
 
 // ─── Autonomous Concierge Tools (Database Grounding) ──────────────────────
 
+const SEARCH_NEARBY_TOOL = {
+  type: 'function',
+  function: {
+    name: 'search_nearby',
+    description: 'Searches for real nearby places (food, ATM, fuel, toilet, pharmacy, hospital, activity, spot) using Travenic database and external places provider. The server resolves anchor coordinates; never provide lat/lng.',
+    parameters: {
+      type: 'object',
+      properties: {
+        category: {
+          type: 'string',
+          enum: ['food', 'atm', 'fuel', 'toilet', 'pharmacy', 'hospital', 'activity', 'spot'],
+          description: 'Place category needed by the traveler.',
+        },
+        query: {
+          type: 'string',
+          description: 'Optional keyword or cuisine/type filter (e.g., cafe, biryani, south indian, waterfall).',
+        },
+        anchor: {
+          type: 'string',
+          enum: ['current_location', 'hotel', 'next_stop', 'named_place'],
+          description: 'Reference anchor: current_location (near me / no place named), hotel (near hotel), next_stop (near next stop), named_place (e.g., in Shillong).',
+        },
+        place_name: {
+          type: 'string',
+          description: 'City or neighborhood name when anchor is named_place (e.g. Shillong, Police Bazar, Jaipur).',
+        },
+        open_now: {
+          type: 'boolean',
+          description: 'True if traveler asks for currently open places or immediate food/service needs.',
+        },
+        max_price: {
+          type: 'number',
+          description: 'Optional maximum INR budget cap if specified by traveler.',
+        },
+      },
+      required: ['category', 'anchor'],
+    },
+  },
+};
+
 const CONCIERGE_TOOLS = [
+  SEARCH_NEARBY_TOOL,
   {
     type: 'function',
     function: {
@@ -1112,7 +1174,38 @@ function sanitizeConciergeText(rawText) {
     .trim();
 }
 
-async function executeConciergeTool(prisma, toolName, args) {
+async function executeConciergeTool(prisma, toolName, args, context = {}) {
+  if (toolName === 'search_nearby') {
+    const { executeNearbySearch, sanitizeSearchResultForLlm } = require('./nearbySearch.service');
+    const nearbyCtx = context.nearbyContext || {};
+    const res = await executeNearbySearch({
+      category: args?.category || 'spot',
+      query: args?.query || null,
+      anchor: args?.anchor || 'current_location',
+      place_name: args?.place_name || null,
+      open_now: Boolean(args?.open_now),
+      max_price: typeof args?.max_price === 'number' ? args.max_price : null,
+      userId: context.userId || null,
+      ctx: nearbyCtx.ctx || null,
+      incomingLocation: nearbyCtx.incomingLocation || null,
+      fallbackStopId: nearbyCtx.fallbackStopId || null,
+      fallbackAreaName: nearbyCtx.fallbackAreaName || null,
+      clientPlatform: nearbyCtx.clientPlatform || null,
+      chatSource: nearbyCtx.chatSource || 'kora',
+      placesProvider: nearbyCtx.placesProvider || null,
+      routingTableFn: nearbyCtx.routingTableFn,
+      geocodeFn: nearbyCtx.geocodeFn,
+      skipQuotaCheck: Boolean(nearbyCtx.skipQuotaCheck),
+    });
+
+    context._lastNearbySearchResult = res;
+    return {
+      tool: 'search_nearby',
+      totalFound: Array.isArray(res.cards) ? res.cards.length : 0,
+      ...sanitizeSearchResultForLlm(res),
+    };
+  }
+
   if (toolName === 'search_exclusive_listings') {
     const { destinationName, category } = args || {};
     const validCategory = ['FOOD', 'HOTEL', 'EXPERIENCE', 'STAY', 'SHOPPING', 'HOSTEL'].includes(category?.toUpperCase())
@@ -1579,18 +1672,38 @@ async function executeConciergeTool(prisma, toolName, args) {
   throw new Error(`Unsupported tool: ${toolName}`);
 }
 
-async function callGroqChatWithTools(messages, { prisma, userId, tripId, signal, httpPost = axios.post } = {}) {
+async function callGroqChatWithTools(
+  messages,
+  {
+    prisma,
+    userId,
+    tripId,
+    signal,
+    httpPost = axios.post,
+    tools = CONCIERGE_TOOLS,
+    modelChain = MODEL_CHAIN,
+    nearbyContext = null,
+  } = {}
+) {
   const safeInitialMessages = sanitizeGroqMessages(messages);
   const startTime = Date.now();
   let usedModel = null;
   let fallbackUsed = null;
   const toolCallsExecuted = [];
+  const toolContext = { userId, tripId, nearbyContext };
+  const skippedModels = [];
 
-  for (let modelIdx = 0; modelIdx < MODEL_CHAIN.length; modelIdx++) {
-    const model = MODEL_CHAIN[modelIdx];
+  for (let modelIdx = 0; modelIdx < modelChain.length; modelIdx++) {
+    const model = modelChain[modelIdx];
+    if (!supportsToolCalling(model)) {
+      logger.warn(`Skipping model ${model} for tool request: does not support tool calling.`);
+      skippedModels.push(model);
+      continue;
+    }
+
     usedModel = model;
 
-    if (modelIdx > 0) {
+    if (modelIdx > 0 && skippedModels.length < modelIdx) {
       fallbackUsed = model;
       logger.warn(`AI Fallback (Chat Tools): Trying model ${model} (attempt ${modelIdx + 1})`);
     }
@@ -1609,7 +1722,7 @@ async function callGroqChatWithTools(messages, { prisma, userId, tripId, signal,
           const payload = {
             model,
             messages: sanitizeGroqMessages(currentMessages),
-            tools: isFinalTurn ? undefined : CONCIERGE_TOOLS,
+            tools: isFinalTurn ? undefined : tools,
             tool_choice: isFinalTurn ? 'none' : 'auto',
             temperature: 0.6,
             max_tokens: 2048,
@@ -1651,10 +1764,10 @@ async function callGroqChatWithTools(messages, { prisma, userId, tripId, signal,
 
               let toolResult;
               try {
-                toolResult = await executeConciergeTool(prisma, fnName, fnArgs, { userId, tripId });
+                toolResult = await executeConciergeTool(prisma, fnName, fnArgs, toolContext);
               } catch (toolErr) {
-                logger.warn(`Tool ${fnName} execution failed:`, toolErr.message);
-                toolResult = { totalFound: 0, error: toolErr.message };
+                logger.warn(`Tool ${fnName} execution failed:`, sanitizeErrorMessage(toolErr));
+                toolResult = { totalFound: 0, error: sanitizeErrorMessage(toolErr) };
               }
 
               toolCallsExecuted.push({
@@ -1686,6 +1799,8 @@ async function callGroqChatWithTools(messages, { prisma, userId, tripId, signal,
         return {
           answer: finalAnswer || 'Here are the details for your trip.',
           toolCallsExecuted: toolCallsExecuted.filter(tc => tc.totalFound > 0),
+          nearbyResult: toolContext._lastNearbySearchResult || null,
+          skippedModels,
           meta: {
             model: usedModel,
             promptTokens: totalPromptTokens,
@@ -2605,6 +2720,11 @@ async function generateCircuitItineraryStream(params, onEvent) {
 }
 
 module.exports = {
+  MODEL_CHAIN,
+  TOOL_CAPABLE_MODELS,
+  supportsToolCalling,
+  filterToolCapableModels,
+  SEARCH_NEARBY_TOOL,
   arrangeItinerary,
   generateSmartItinerary,
   generateMultiDestItinerary,

@@ -8,6 +8,7 @@
     "dev": "nodemon src/server.js",
     "test:ai": "node src/tests/ai.golden.test.js",
     "test:phase1": "node src/tests/location.phase1.test.js",
+    "test:phase2": "node src/tests/nearby.phase2.test.js",
     "db:seed": "tsx prisma/seed.ts",
     "seed": "tsx prisma/seed.ts",
     "db:migrate": "npx prisma migrate dev",

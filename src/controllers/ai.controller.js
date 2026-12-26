@@ -965,7 +965,18 @@ function detectJournalMood(content = '') {
 async function chatWithAssistant(req, res) {
   try {
     const userId = req.user?.userId;
-    const { tripId: incomingTripId, messages, message, history, location } = req.body || {};
+    const {
+      tripId: incomingTripId,
+      messages,
+      message,
+      history,
+      location,
+      fallbackStopId = null,
+      fallbackAreaName = null,
+      areaConfirmed = false,
+      clientPlatform: bodyPlatform = null,
+    } = req.body || {};
+    const clientPlatform = bodyPlatform || req.headers?.['x-travenic-client'] || null;
 
     if (location !== null && location !== undefined) {
       const { validateLocationPayload } = require('../services/location.service');
@@ -994,14 +1005,7 @@ async function chatWithAssistant(req, res) {
       }
     }
 
-    if (userId) {
-      const featureGate = await checkTripFeatureAccess(userId, tripId, 'Kora AI Concierge');
-      if (!featureGate.allowed) {
-        return res.status(featureGate.status).json(featureGate.body);
-      }
-    }
-
-    // Extract latest user message
+    // Extract latest user message before feature gate so FREE / no-trip users can use search_nearby
     let latestUserMsg = '';
     if (Array.isArray(messages) && messages.length > 0) {
       for (let i = messages.length - 1; i >= 0; i--) {
@@ -1012,6 +1016,46 @@ async function chatWithAssistant(req, res) {
       }
     } else if (message) {
       latestUserMsg = String(message).trim();
+    }
+
+    const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
+    const { shouldHandleAsNearbySearch, runSharedNearbyChat, parseNearbyIntentDeterministic, executeNearbySearch } = require('../services/nearbySearch.service');
+    const { buildVtmContext } = require('./vtm.controller');
+    const isNearbyQuestion = shouldHandleAsNearbySearch(latestUserMsg);
+
+    let featureGate = { allowed: true };
+    if (userId) {
+      featureGate = await checkTripFeatureAccess(userId, tripId, 'Kora AI Concierge');
+      if (!featureGate.allowed) {
+        if (isNearbyQuestion && VTM_LIVE_CONFIG.freeNearbySearchEnabled) {
+          const vtmCtx = await buildVtmContext(userId, tripId).catch(() => null);
+          const nearbyOut = await runSharedNearbyChat({
+            message: latestUserMsg,
+            history: Array.isArray(messages) ? messages : history,
+            userId,
+            tripId,
+            ctx: vtmCtx,
+            incomingLocation: location,
+            fallbackStopId,
+            fallbackAreaName,
+            clientPlatform,
+            chatSource: 'kora',
+          });
+          if (nearbyOut.ok === false) {
+            return res.status(nearbyOut.status || 400).json({ error: nearbyOut.error, code: nearbyOut.code || 'INVALID_LOCATION' });
+          }
+          return res.status(200).json({
+            answer: nearbyOut.answer,
+            cards: nearbyOut.cards || [],
+            searchMeta: nearbyOut.searchMeta || null,
+            limitReached: Boolean(nearbyOut.limitReached),
+            needsLocationAction: Boolean(nearbyOut.needsLocationAction),
+            locationStatus: nearbyOut.locationStatus || null,
+            source: nearbyOut.source,
+          });
+        }
+        return res.status(featureGate.status).json(featureGate.body);
+      }
     }
 
     // ─── 0. Deterministic Expense Handler in Concierge Chat ────────────
@@ -1292,11 +1336,39 @@ CRITICAL OPERATING RULES:
 
     // 6. Call Groq with autonomous tool calling & dynamic synthesis follow-up
     const { callGroqChatWithTools } = require('../services/ai.service');
+    const vtmCtxForKora = isNearbyQuestion && userId ? await buildVtmContext(userId, tripId).catch(() => null) : null;
     const result = await callGroqChatWithTools(conversation, {
       prisma,
       userId,
       tripId,
+      nearbyContext: {
+        ctx: vtmCtxForKora,
+        incomingLocation: location || null,
+        fallbackStopId,
+        fallbackAreaName,
+        clientPlatform,
+        chatSource: 'kora',
+      },
     });
+
+    let nearbyRes = result.nearbyResult || null;
+    let finalAnswerText = result.answer;
+    if (isNearbyQuestion && !nearbyRes) {
+      const intent = parseNearbyIntentDeterministic(latestUserMsg);
+      nearbyRes = await executeNearbySearch({
+        ...intent,
+        userId,
+        ctx: vtmCtxForKora,
+        incomingLocation: location || null,
+        fallbackStopId,
+        fallbackAreaName,
+        clientPlatform,
+        chatSource: 'kora',
+      });
+      if (!finalAnswerText || finalAnswerText.length < 10) {
+        finalAnswerText = nearbyRes.answer;
+      }
+    }
 
     // 7. Telemetry logging
     const { sanitizeErrorMessage } = require('../utils/redactCoordinates');
@@ -1310,8 +1382,27 @@ CRITICAL OPERATING RULES:
     const journalTool = result.toolCallsExecuted?.find(t => t.name === 'add_trip_journal_note');
 
     return res.status(200).json({
-      answer: result.answer,
+      answer: finalAnswerText,
       toolCalls: result.toolCallsExecuted,
+      cards: nearbyRes?.cards || undefined,
+      searchMeta: nearbyRes
+        ? {
+            category: nearbyRes.category,
+            anchor: nearbyRes.anchor,
+            anchorLabel: nearbyRes.anchorLabel,
+            searchedRadiusKm: nearbyRes.searchedRadiusKm,
+            widenedFromKm: nearbyRes.widenedFromKm,
+            externalCapReached: nearbyRes.externalCapReached,
+            providerFailed: nearbyRes.providerFailed,
+            osrmUsed: nearbyRes.osrmUsed,
+            noResults: nearbyRes.noResults,
+            hasMore: Boolean(nearbyRes.hasMore),
+            offset: nearbyRes.offset || 0,
+            totalAvailable: nearbyRes.totalAvailable || 0,
+            searchParams: nearbyRes.searchParams,
+            attribution: nearbyRes.attribution,
+          }
+        : undefined,
       expenseRecorded: expenseTool?.payload || undefined,
       journalRecorded: journalTool?.payload || undefined,
       meta: result.meta,

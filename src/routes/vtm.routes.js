@@ -10,6 +10,7 @@ const {
   clearLiveLocation,
   getFallbackStops,
 } = require('../controllers/vtmLocation.controller');
+const { searchNearbyMore, confirmAddNearbyToPlan } = require('../controllers/vtmNearby.controller');
 
 router.use(authMiddleware);
 
@@ -19,6 +20,10 @@ router.put('/location/consent', updateLocationConsent);
 router.put('/location', updateLiveLocation);
 router.delete('/location', clearLiveLocation);
 router.get('/location/stops', getFallbackStops);
+
+// Nearby search ("Show more") & confirmed Add to Plan actions
+router.post('/nearby/search', aiBurstLimiter, searchNearbyMore);
+router.post('/nearby/add-to-plan', confirmAddNearbyToPlan);
 
 // Travel Manager assistant — grounded chat about the active trip
 router.post('/chat', aiBurstLimiter, chat);

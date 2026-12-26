@@ -9,6 +9,12 @@ const { checkTripFeatureAccess } = require('../services/entitlement.service');
 const { validateLocationPayload, upsertTripLiveLocation, getConsentStatus } = require('../services/location.service');
 const { trackEvent } = require('../services/analytics.service');
 const { redactCoordinateStrings, sanitizeErrorMessage } = require('../utils/redactCoordinates');
+const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
+const {
+    shouldHandleAsNearbySearch,
+    parseNearbyIntentDeterministic,
+    runSharedNearbyChat,
+} = require('../services/nearbySearch.service');
 
 function nowHM() {
     const now = new Date();
@@ -397,14 +403,21 @@ async function chat(req, res) {
 
         const ctx = await buildVtmContext(userId, preferredTripId);
         const fallbackStops = ctx ? extractFallbackStops(ctx) : [];
+        const lower = message.toLowerCase();
+        const isNextStopShortcut = isSimpleNextStopQuery(lower);
+        const nearbyIntentHint = !isNextStopShortcut && shouldHandleAsNearbySearch(message)
+            ? parseNearbyIntentDeterministic(message)
+            : null;
+        const isNearbyQuestion = Boolean(nearbyIntentHint);
 
-        // If accuracy > 500m (or unknown) and user hasn't confirmed area or chosen a fallback stop, ask to confirm
+        // If accuracy > 500m (or unknown) for current_location, and user hasn't confirmed area or chosen a fallback stop, ask to confirm
         if (
             incomingLocation &&
             locationMeta.needsAreaConfirmation &&
             !areaConfirmed &&
             !fallbackStopId &&
-            !fallbackAreaName
+            !fallbackAreaName &&
+            nearbyIntentHint?.anchor !== 'named_place'
         ) {
             const accText = locationMeta.accuracy != null ? `(~${Math.round(locationMeta.accuracy)} m)` : '';
             return res.status(200).json({
@@ -443,11 +456,68 @@ async function chat(req, res) {
             });
         }
 
+        // Nearby Search (FREE users allowed, works even with NO active trip)
+        if (isNearbyQuestion && VTM_LIVE_CONFIG.freeNearbySearchEnabled) {
+            // Mobile-only consented storage if an active owned trip exists
+            if (
+                ctx?.trip &&
+                clientPlatform === 'mobile' &&
+                incomingLocation &&
+                (!locationMeta.needsAreaConfirmation || areaConfirmed)
+            ) {
+                const consent = await getConsentStatus(userId);
+                if (consent?.granted) {
+                    await upsertTripLiveLocation({
+                        userId,
+                        tripId: ctx.trip.id,
+                        lat: incomingLocation.lat,
+                        lng: incomingLocation.lng,
+                        accuracy: incomingLocation.accuracy,
+                        timestamp: incomingLocation.timestamp,
+                        areaConfirmed,
+                        clientPlatform: 'mobile',
+                    }).catch(() => {});
+                }
+            }
+
+            const nearbyOut = await runSharedNearbyChat({
+                message,
+                history,
+                userId,
+                tripId: ctx?.trip?.id || preferredTripId,
+                ctx,
+                incomingLocation,
+                fallbackStopId,
+                fallbackAreaName,
+                clientPlatform,
+                chatSource: 'vtm',
+            });
+
+            if (nearbyOut.ok === false) {
+                return res.status(nearbyOut.status || 400).json({
+                    error: nearbyOut.error,
+                    code: nearbyOut.code || 'INVALID_LOCATION',
+                });
+            }
+
+            return res.status(200).json({
+                answer: nearbyOut.answer,
+                source: nearbyOut.source,
+                cards: nearbyOut.cards || [],
+                searchMeta: nearbyOut.searchMeta || null,
+                limitReached: Boolean(nearbyOut.limitReached),
+                needsLocationAction: Boolean(nearbyOut.needsLocationAction),
+                locationStatus: nearbyOut.locationStatus || null,
+                fallbackStops,
+                locationMeta,
+            });
+        }
+
         if (!ctx) {
             return res.status(200).json({
                 answer: currentAreaLabel
-                    ? `Got it — I have noted your area as **${currentAreaLabel}**. Once you create or activate a trip, I'll combine your live location with your daily itinerary! (Nearby place search across all destinations arrives in the next update.)`
-                    : "You don't have an active or planned trip right now. Once you create or start a trip, I'll know your full daily plan, live weather, and what's next — ask me anything then!",
+                    ? `Got it — I have noted your area as **${currentAreaLabel}**. Ask me for nearby food, hospitals, ATMs, fuel, or spots anytime, or create a trip for full daily planning!`
+                    : "You don't have an active or planned trip right now. You can still ask me for nearby food, ATMs, pharmacies, hospitals, or spots anytime!",
                 source: 'vtm',
                 locationMeta,
             });
@@ -478,10 +548,8 @@ async function chat(req, res) {
             }
         }
 
-        const lower = message.toLowerCase();
-
         // Deterministic intents — instant, zero-token answers from real data
-        if (isSimpleNextStopQuery(lower)) {
+        if (isNextStopShortcut) {
             const nextOne = ctx.nextBlock || (ctx.blocks.length ? (ctx.blocks.find(b => !b.visited) || ctx.blocks[0]) : null);
             return res.status(200).json({
                 answer: nextOne

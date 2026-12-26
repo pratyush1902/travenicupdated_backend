@@ -23,6 +23,7 @@ async function getMe(req, res) {
         isVerified: true,
         avatarUrl: true,
         referralCode: true,
+        dna: true,
         locationConsentGranted: true,
         locationConsentAt: true,
         locationConsentVersion: true,
@@ -76,6 +77,7 @@ async function getMe(req, res) {
         aiGenerationsCount: user.aiGenerationsCount,
         isVerified: user.isVerified,
         avatarUrl: user.avatarUrl,
+        dietPreference: user.dna?.preferences?.diet || null,
         travelerDna: user.TravelerDNAProfile?.[0] || null,
         locationConsent: {
           granted: Boolean(user.locationConsentGranted),
@@ -98,7 +100,7 @@ async function getMe(req, res) {
 // ---------- Update User Profile ----------
 async function updateProfile(req, res) {
   try {
-    const { fullName, name, phone, age, city, country, isProfileComplete } = req.body;
+    const { fullName, name, phone, age, city, country, isProfileComplete, dietPreference } = req.body;
     const resolvedName = fullName !== undefined ? fullName : name;
     const parsedAge = age !== undefined && age !== null && age !== '' ? parseInt(age, 10) : undefined;
 
@@ -108,6 +110,17 @@ async function updateProfile(req, res) {
     if (parsedAge !== undefined) dataToUpdate.age = parsedAge;
     if (city !== undefined) dataToUpdate.city = city ? String(city).trim() : null;
     if (country !== undefined) dataToUpdate.country = country ? String(country).trim() : null;
+
+    if (dietPreference !== undefined) {
+      const existing = await prisma.user.findUnique({ where: { id: req.user.userId }, select: { dna: true } });
+      const prevDna = existing?.dna && typeof existing.dna === 'object' ? existing.dna : {};
+      const prevPrefs = prevDna.preferences && typeof prevDna.preferences === 'object' ? prevDna.preferences : {};
+      const cleanDiet = dietPreference ? String(dietPreference).trim().toLowerCase().slice(0, 30) : null;
+      dataToUpdate.dna = {
+        ...prevDna,
+        preferences: { ...prevPrefs, diet: cleanDiet },
+      };
+    }
 
     if (isProfileComplete === true || (parsedAge && city && country)) {
       dataToUpdate.isProfileComplete = true;
