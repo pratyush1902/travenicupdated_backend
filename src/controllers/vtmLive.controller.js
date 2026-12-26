@@ -8,6 +8,8 @@ const {
   skipLiveSuggestion,
 } = require('../services/tripState.service');
 const { trackEvent } = require('../services/analytics.service');
+const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
+const prisma = require('../config/database');
 
 /**
  * POST /api/vtm/live/evaluate
@@ -121,9 +123,101 @@ async function undoLive(req, res) {
   }
 }
 
+/**
+ * GET /api/vtm/app-config
+ * Returns mobile release status (APP_PUBLISHED flag) & deep-link/store metadata.
+ */
+async function getAppStatus(_req, res) {
+  const appPublished = process.env.APP_PUBLISHED === 'true' || process.env.APP_PUBLISHED === '1'
+    ? true
+    : process.env.APP_PUBLISHED === 'false' || process.env.APP_PUBLISHED === '0'
+    ? false
+    : Boolean(VTM_LIVE_CONFIG.appPublished);
+
+  return res.status(200).json({
+    appPublished,
+    bannerHideDays: VTM_LIVE_CONFIG.browserBannerHideDays || 7,
+    appLinks: {
+      schemeBase: 'travenic://',
+      universalBase: process.env.APP_UNIVERSAL_LINK_BASE || 'https://travenic.com/app',
+    },
+    storeUrls: {
+      android: process.env.ANDROID_STORE_URL || 'https://play.google.com/store/apps/details?id=com.travenic.app',
+      ios: process.env.IOS_STORE_URL || 'https://apps.apple.com/app/travenic',
+    },
+  });
+}
+
+/**
+ * POST /api/vtm/app-notify-me
+ * Saves authenticated traveler's interest when APP_PUBLISHED=false (zero coordinates).
+ */
+async function registerAppNotifyInterest(req, res) {
+  try {
+    const userId = req.user.userId;
+    const tripId = req.body?.tripId ? String(req.body.tripId) : null;
+    const source = req.body?.source ? String(req.body.source).slice(0, 50) : 'browser_banner';
+
+    const existing = await prisma.analyticsEvent.findFirst({
+      where: { userId, eventType: 'app_coming_soon_notify_interest' },
+    });
+
+    if (!existing) {
+      await trackEvent({
+        userId,
+        tripId,
+        eventType: 'app_coming_soon_notify_interest',
+        metadata: { source, channel: 'in_app_or_email' },
+      });
+    }
+
+    return res.status(200).json({
+      saved: true,
+      alreadyRegistered: Boolean(existing),
+      message: "You're on the notify list! We'll message you when the Travenic mobile app is published.",
+    });
+  } catch (err) {
+    logger.error('registerAppNotifyInterest error:', sanitizeErrorMessage(err));
+    return res.status(500).json({ error: 'Could not save your notification preference right now.' });
+  }
+}
+
+const ALLOWED_BANNER_EVENTS = new Set([
+  'browser_banner_open_app',
+  'browser_banner_continue',
+  'browser_popup_get_app',
+  'browser_popup_not_now',
+  'browser_popup_notify_me',
+  'browser_live_feature_tapped',
+]);
+
+async function trackBrowserBannerEvent(req, res) {
+  try {
+    const userId = req.user.userId;
+    const eventType = String(req.body?.eventType || '');
+    if (!ALLOWED_BANNER_EVENTS.has(eventType)) {
+      return res.status(400).json({ error: 'Unsupported banner analytics eventType.' });
+    }
+    const tripId = req.body?.tripId ? String(req.body.tripId) : null;
+    const surface = req.body?.surface ? String(req.body.surface).slice(0, 40) : 'browser';
+    await trackEvent({
+      userId,
+      tripId,
+      eventType,
+      metadata: { surface },
+    });
+    return res.status(200).json({ tracked: true });
+  } catch {
+    return res.status(200).json({ tracked: false });
+  }
+}
+
 module.exports = {
   evaluateLive,
   applyLive,
   skipLive,
   undoLive,
+  getAppStatus,
+  registerAppNotifyInterest,
+  trackBrowserBannerEvent,
 };

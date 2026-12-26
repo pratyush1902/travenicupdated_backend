@@ -11,9 +11,15 @@ const {
   getFallbackStops,
 } = require('../controllers/vtmLocation.controller');
 const { searchNearbyMore, confirmAddNearbyToPlan } = require('../controllers/vtmNearby.controller');
-const { evaluateLive, applyLive, skipLive, undoLive } = require('../controllers/vtmLive.controller');
+const { evaluateLive, applyLive, skipLive, undoLive, getAppStatus, registerAppNotifyInterest, trackBrowserBannerEvent } = require('../controllers/vtmLive.controller');
+
+// Public app release flag for web browser banner
+router.get('/app-config', getAppStatus);
 
 router.use(authMiddleware);
+
+router.post('/app-notify-me', registerAppNotifyInterest);
+router.post('/analytics/banner', trackBrowserBannerEvent);
 
 // Location consent, active trip live location, and manual fallback stops
 router.get('/location/consent', getLocationStatus);
