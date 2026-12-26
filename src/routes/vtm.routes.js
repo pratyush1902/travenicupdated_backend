@@ -11,6 +11,7 @@ const {
   getFallbackStops,
 } = require('../controllers/vtmLocation.controller');
 const { searchNearbyMore, confirmAddNearbyToPlan } = require('../controllers/vtmNearby.controller');
+const { evaluateLive, applyLive, skipLive, undoLive } = require('../controllers/vtmLive.controller');
 
 router.use(authMiddleware);
 
@@ -24,6 +25,12 @@ router.get('/location/stops', getFallbackStops);
 // Nearby search ("Show more") & confirmed Add to Plan actions
 router.post('/nearby/search', aiBurstLimiter, searchNearbyMore);
 router.post('/nearby/add-to-plan', confirmAddNearbyToPlan);
+
+// Live Trip Help state machine & plan adjustment confirmation / undo
+router.post('/live/evaluate', evaluateLive);
+router.post('/live/apply', applyLive);
+router.post('/live/skip', skipLive);
+router.post('/live/undo', undoLive);
 
 // Travel Manager assistant — grounded chat about the active trip
 router.post('/chat', aiBurstLimiter, chat);

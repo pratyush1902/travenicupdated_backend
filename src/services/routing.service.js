@@ -89,6 +89,8 @@ async function getRoute(a, b) {
 module.exports = {
     getRoute,
     getNearbyTravelTimesTable,
+    getLiveRoadRoute,
+    distanceToPolylineKm,
 };
 
 /**
@@ -179,5 +181,85 @@ async function getNearbyTravelTimesTable(
         logger.warn(`OSRM table fallback to straight-line approx: ${sanitizeErrorMessage(err)}`);
         buildApproxDistances();
         return { results: estimatesMap, provider: 'haversine_approx', osrmUsed: false };
+    }
+}
+
+/**
+ * Shortest distance (km) from point P(lat, lng) to segment A->B using local equirectangular projection.
+ */
+function pointToSegmentKm(pLat, pLng, aLat, aLng, bLat, bLng) {
+    const midLatRad = (((aLat + bLat + pLat) / 3) * Math.PI) / 180;
+    const kx = 111.32 * Math.cos(midLatRad);
+    const ky = 110.574;
+    const px = pLng * kx;
+    const py = pLat * ky;
+    const ax = aLng * kx;
+    const ay = aLat * ky;
+    const bx = bLng * kx;
+    const by = bLat * ky;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return haversineKm(pLat, pLng, aLat, aLng);
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+    const projX = ax + t * dx;
+    const projY = ay + t * dy;
+    return Math.hypot(px - projX, py - projY);
+}
+
+/**
+ * Minimum distance (km) from point to a road polyline `[lng, lat][]` or `{lat, lng}[]`.
+ */
+function distanceToPolylineKm(point, coords) {
+    if (!point || !Array.isArray(coords) || coords.length === 0) return null;
+    const pts = coords.map((c) => (Array.isArray(c) ? { lng: c[0], lat: c[1] } : c))
+        .filter((c) => typeof c?.lat === 'number' && typeof c?.lng === 'number');
+    if (pts.length === 0) return null;
+    if (pts.length === 1) return haversineKm(point.lat, point.lng, pts[0].lat, pts[0].lng);
+    let minKm = Infinity;
+    for (let i = 0; i < pts.length - 1; i++) {
+        const d = pointToSegmentKm(point.lat, point.lng, pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng);
+        if (d < minKm) minKm = d;
+    }
+    return minKm;
+}
+
+/**
+ * Uncached OSRM /route/v1/driving/ call for live route polyline + duration between ordered stops.
+ * Returns { ok, osrmUsed, durationMinutes, distanceKm, coordinates: [[lng, lat], ...] }.
+ * Never logs user coordinates or persists to TravelRoute/Redis/analytics.
+ */
+async function getLiveRoadRoute(waypoints, {
+    timeoutMs = VTM_LIVE_CONFIG.externalPlacesTimeoutMs,
+    httpGet = axios.get,
+    osrmBaseUrl = getOsrmBaseUrl(),
+} = {}) {
+    const pts = (Array.isArray(waypoints) ? waypoints : [])
+        .filter((w) => typeof w?.lat === 'number' && typeof w?.lng === 'number' && !(w.lat === 0 && w.lng === 0));
+    if (pts.length < 2) {
+        return { ok: false, osrmUsed: false, reason: 'insufficient_waypoints', coordinates: [] };
+    }
+    if (process.env.ROUTING_ENABLED === 'false') {
+        return { ok: false, osrmUsed: false, reason: 'routing_disabled', coordinates: [] };
+    }
+    try {
+        const coordStr = pts.map((p) => `${p.lng},${p.lat}`).join(';');
+        const url = `${String(osrmBaseUrl).replace(/\/+$/, '')}/route/v1/driving/${coordStr}?overview=full&geometries=geojson`;
+        const { data } = await httpGet(url, { timeout: timeoutMs });
+        const route = data?.routes?.[0];
+        const coords = route?.geometry?.coordinates;
+        if (!route || !Array.isArray(coords) || coords.length === 0) {
+            return { ok: false, osrmUsed: false, reason: 'no_route', coordinates: [] };
+        }
+        return {
+            ok: true,
+            osrmUsed: true,
+            durationMinutes: Math.max(1, Math.round((route.duration || 0) / 60)),
+            distanceKm: Math.round(((route.distance || 0) / 1000) * 10) / 10,
+            coordinates: coords,
+        };
+    } catch (err) {
+        logger.warn(`OSRM live route failed (no guessed alerts will fire): ${sanitizeErrorMessage(err)}`);
+        return { ok: false, osrmUsed: false, reason: 'osrm_error', coordinates: [] };
     }
 }

@@ -243,6 +243,7 @@ model User {
   spotReviews            SpotReview[]
   liveLocations          TripLiveLocation[]
   analyticsEvents        AnalyticsEvent[]
+  vtmPlanSnapshots       VtmPlanSnapshot[]
 
   @@index([isDemo])
   @@map("users")
@@ -338,6 +339,7 @@ model Trip {
   transportDetails TripTransport?
   tripPass         TripPass?
   liveLocation     TripLiveLocation?
+  vtmPlanSnapshots VtmPlanSnapshot[]
   destination      Destination       @relation("PrimaryDestination", fields: [destinationId], references: [id])
   state            State?            @relation(fields: [stateId], references: [id])
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -1042,6 +1044,26 @@ model marketplace_exclusives {
   imageUrl    String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime
+}
+
+model VtmPlanSnapshot {
+  id              String    @id @default(uuid())
+  tripId          String
+  dayId           String
+  userId          String
+  state           String    @db.VarChar(40)
+  actionType      String    @db.VarChar(40)
+  summary         String?
+  beforeSlotsJson Json
+  afterSlotsJson  Json
+  undoneAt        DateTime?
+  createdAt       DateTime  @default(now())
+  trip            Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tripId, createdAt])
+  @@index([userId])
+  @@map("vtm_plan_snapshots")
 }
 
 enum DestinationType {
