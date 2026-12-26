@@ -27,6 +27,10 @@ const VTM_LIVE_CONFIG = {
   maxAccuracyMeters: 500,
   maxFutureSkewMinutes: 5,
 
+  // Background geofences & offline leave reminders (iOS platform limit = 20 regions)
+  maxGeofences: 20,
+  leaveReminderAdvanceMinutes: 10,
+
   // Nearby search & ranking
   searchRadiusStepsKm: [2, 5, 15],
   resultsPerAnswer: 3,

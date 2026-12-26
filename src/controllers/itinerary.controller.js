@@ -6,6 +6,7 @@ const { getVirtualGuideAdvice } = require('../services/ai.service');
 const { syncExpiredTrips } = require('../utils/tripLifecycle');
 const { checkTripFeatureAccess } = require('../services/entitlement.service');
 const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
+const { getDestinationTimezone } = require('../utils/destinationTimezone');
 
 // GET /trips/:id/itinerary — Fetch existing itinerary
 async function getTripItinerary(req, res) {
@@ -288,7 +289,7 @@ async function getTodayTimeline(req, res) {
     if (id) {
       targetTrip = await prisma.trip.findUnique({
         where: { id },
-        include: { destination: { select: { name: true } } },
+        include: { destination: { select: { name: true, state: { select: { name: true } } } } },
       });
       if (!targetTrip || (targetTrip.isDemo && !VTM_LIVE_CONFIG.isDemoModeEnabled())) return res.status(404).json({ error: 'Trip not found.' });
       if (targetTrip.userId !== userId && req.user.role !== 'ADMIN') {
@@ -299,14 +300,14 @@ async function getTodayTimeline(req, res) {
       targetTrip = await prisma.trip.findFirst({
         where: { userId, status: 'ONGOING', endDate: { gte: today }, ...VTM_LIVE_CONFIG.getDemoFilter() },
         orderBy: { startDate: 'asc' },
-        include: { destination: { select: { name: true } } },
+        include: { destination: { select: { name: true, state: { select: { name: true } } } } },
       });
       // Fallback to upcoming/active planned/confirmed/draft
       if (!targetTrip) {
         targetTrip = await prisma.trip.findFirst({
           where: { userId, status: { in: ['PLANNED', 'CONFIRMED', 'DRAFT'] }, endDate: { gte: today }, ...VTM_LIVE_CONFIG.getDemoFilter() },
           orderBy: { startDate: 'asc' },
-          include: { destination: { select: { name: true } } },
+          include: { destination: { select: { name: true, state: { select: { name: true } } } } },
         });
       }
     }
@@ -351,7 +352,24 @@ async function getTodayTimeline(req, res) {
           itineraryItems: {
             orderBy: { orderIndex: 'asc' },
             include: {
-              travelSpot: { select: { id: true, name: true, latitude: true, longitude: true, description: true, imageUrl: true } },
+              travelSpot: {
+                select: {
+                  id: true,
+                  name: true,
+                  latitude: true,
+                  longitude: true,
+                  description: true,
+                  imageUrl: true,
+                  entryFee: true,
+                  travelTips: true,
+                  scamWarning: true,
+                  openingTime: true,
+                  closingTime: true,
+                  openingHours: true,
+                  open24Hours: true,
+                  closedDays: true,
+                },
+              },
               activity: { select: { id: true, name: true, description: true, imageUrl: true } },
             },
           },
@@ -368,6 +386,17 @@ async function getTodayTimeline(req, res) {
       daysUntilTrip = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
     }
 
+    const destinationTimeZone = getDestinationTimezone({
+      destinationName: targetTrip.destination?.name,
+      stateName: targetTrip.destination?.state?.name,
+    });
+    const geofenceConfig = {
+      maxGeofences: VTM_LIVE_CONFIG.maxGeofences,
+      arrivalRadiusMeters: VTM_LIVE_CONFIG.arrivalRadiusMeters,
+      leaveReminderAdvanceMinutes: VTM_LIVE_CONFIG.leaveReminderAdvanceMinutes,
+      quietHours: VTM_LIVE_CONFIG.quietHours,
+    };
+
     // IF NO ACTIVE DAY TODAY (e.g. today is not within trip dates, or trip is not ongoing today):
     // DO NOT return a future day as today! Return hasActiveDay: false and empty timeline
     if (!activeItinDay && !activeTripDay) {
@@ -376,11 +405,13 @@ async function getTodayTimeline(req, res) {
           id: targetTrip.id,
           title: targetTrip.title,
           destination: targetTrip.destination?.name || 'Your Route',
+          timeZone: destinationTimeZone,
           status: targetTrip.status,
           startDate: targetTrip.startDate,
           endDate: targetTrip.endDate,
           travelerCount: targetTrip.travelerCount,
         },
+        geofenceConfig,
         hasActiveDay: false,
         day: null,
         timeline: [],
@@ -418,6 +449,14 @@ async function getTodayTimeline(req, res) {
         latitude: block.spot?.latitude,
         longitude: block.spot?.longitude,
         entryFee: block.spot?.entryFee || 0,
+        travelTips: block.spot?.travelTips || null,
+        scamWarning: block.spot?.scamWarning || null,
+        openingTime: block.spot?.openingTime || null,
+        closingTime: block.spot?.closingTime || null,
+        openingHours: block.spot?.openingHours || null,
+        open24Hours: Boolean(block.spot?.open24Hours),
+        closedDays: Array.isArray(block.spot?.closedDays) ? block.spot.closedDays : [],
+        blockType: block.blockType || null,
         isUpcoming: (block.startTime || '00:00') > currentTimeStr,
         distanceKm: block.distanceKm,
         travelTimeMinutes: block.travelTimeMinutes,
@@ -442,6 +481,13 @@ async function getTodayTimeline(req, res) {
         latitude: item.travelSpot?.latitude,
         longitude: item.travelSpot?.longitude,
         entryFee: item.travelSpot?.entryFee || 0,
+        travelTips: item.travelSpot?.travelTips || null,
+        scamWarning: item.travelSpot?.scamWarning || null,
+        openingTime: item.travelSpot?.openingTime || null,
+        closingTime: item.travelSpot?.closingTime || null,
+        openingHours: item.travelSpot?.openingHours || null,
+        open24Hours: Boolean(item.travelSpot?.open24Hours),
+        closedDays: Array.isArray(item.travelSpot?.closedDays) ? item.travelSpot.closedDays : [],
         isUpcoming: (item.startTime || '00:00') > currentTimeStr,
       }));
     } else if (activeItinDay) {
@@ -465,11 +511,13 @@ async function getTodayTimeline(req, res) {
         id: targetTrip.id,
         title: targetTrip.title,
         destination: targetTrip.destination?.name || 'Your Route',
+        timeZone: destinationTimeZone,
         status: targetTrip.status,
         startDate: targetTrip.startDate,
         endDate: targetTrip.endDate,
         travelerCount: targetTrip.travelerCount,
       },
+      geofenceConfig,
       hasActiveDay: true,
       day: selectedDayInfo,
       timeline,

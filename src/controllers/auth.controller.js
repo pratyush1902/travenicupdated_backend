@@ -7,6 +7,7 @@ const logger = require('../utils/logger');
 const { safeGet, safeSet, safeDel } = require('../config/redis');
 const { sendOtpEmail } = require('../utils/email');
 const { getUserEntitlementSummary } = require('../services/entitlement.service');
+const { removeDevicePushToken, removeAllUserPushTokens } = require('../services/push.service');
 
 const COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -153,7 +154,38 @@ async function login(req, res) {
 }
 
 // ---------- Logout ----------
-async function logout(_req, res) {
+async function logout(req, res) {
+  try {
+    let token = null;
+    const authHeader = req.headers?.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      token = authHeader.split(' ')[1];
+    } else if (req.cookies?.token) {
+      token = req.cookies.token;
+    }
+
+    if (token && process.env.JWT_SECRET) {
+      try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        if (decoded?.userId) {
+          const pushToken = req.body?.pushToken;
+          if (pushToken) {
+            await removeDevicePushToken({ userId: decoded.userId, token: pushToken });
+          } else {
+            await removeAllUserPushTokens(decoded.userId);
+          }
+          await prisma.tripLiveLocation.deleteMany({
+            where: { userId: decoded.userId },
+          });
+        }
+      } catch (_jwtErr) {
+        // Non-fatal: logout still succeeds cleanly even if JWT is already expired/invalid
+      }
+    }
+  } catch (err) {
+    logger.warn('Logout cleanup warning:', err.message);
+  }
+
   res.clearCookie('token');
   return res.status(200).json({ message: 'Logged out successfully.' });
 }

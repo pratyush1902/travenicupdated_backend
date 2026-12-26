@@ -6,6 +6,7 @@ const { getTodayForecast } = require('./weather.service');
 const { getStartOfToday, syncExpiredTrips } = require('../utils/tripLifecycle');
 const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
 const { getLocalClock } = require('../utils/destinationTimezone');
+const { sendPushToUser } = require('./push.service');
 
 // ─── Anti-spam policy ─────────────────────────────────────────────────────
 // VTM must be loved, not muted. Every delivery passes through these gates:
@@ -32,16 +33,16 @@ function isQuietHours(now = new Date(), timeZone = null) {
     return minutes >= POLICY.quietStartMinutes || minutes < POLICY.quietEndMinutes;
 }
 
-async function todaysNotificationCount(userId) {
-    const startOfDay = new Date();
+async function todaysNotificationCount(userId, now = new Date()) {
+    const startOfDay = new Date(now);
     startOfDay.setHours(0, 0, 0, 0);
     return prisma.notification.count({
         where: { userId, createdAt: { gte: startOfDay } },
     });
 }
 
-async function todaysLiveAlertCount(userId) {
-    const startOfDay = new Date();
+async function todaysLiveAlertCount(userId, now = new Date()) {
+    const startOfDay = new Date(now);
     startOfDay.setHours(0, 0, 0, 0);
     return prisma.notification.count({
         where: {
@@ -56,21 +57,21 @@ async function todaysLiveAlertCount(userId) {
  * Single delivery gate for every VTM notification.
  * Returns the created notification, or null when a policy gate blocked it.
  */
-async function deliver({ userId, email, tripId, type, title, body, data = {}, dedupeKey, ignoreQuietHours = false, timeZone = null }) {
+async function deliver({ userId, email, tripId, type, title, body, data = {}, dedupeKey, ignoreQuietHours = false, timeZone = null, now = new Date(), sendPush = true, sendPushFn = null }) {
     try {
-        if (!ignoreQuietHours && isQuietHours(new Date(), timeZone) && !POLICY.capExemptTypes.has(type)) {
+        if (!ignoreQuietHours && isQuietHours(now, timeZone) && !POLICY.capExemptTypes.has(type)) {
             logger.info(`[VTM] Skipped ${type} for ${userId} (quiet hours)`);
             return null;
         }
 
         if (!POLICY.capExemptTypes.has(type)) {
-            const count = await todaysNotificationCount(userId);
+            const count = await todaysNotificationCount(userId, now);
             if (count >= POLICY.dailyCap) {
                 logger.info(`[VTM] Skipped ${type} for ${userId} (daily cap ${POLICY.dailyCap} reached)`);
                 return null;
             }
             if (String(dedupeKey || '').startsWith('live:')) {
-                const liveCount = await todaysLiveAlertCount(userId);
+                const liveCount = await todaysLiveAlertCount(userId, now);
                 if (liveCount >= POLICY.liveAlertsDailyCap) {
                     logger.info(`[VTM] Skipped live alert for ${userId} (live daily cap ${POLICY.liveAlertsDailyCap} reached)`);
                     return null;
@@ -86,6 +87,21 @@ async function deliver({ userId, email, tripId, type, title, body, data = {}, de
         } catch (err) {
             if (err.code === 'P2002') return null; // dedupe: already sent
             throw err;
+        }
+
+        if (sendPush !== false) {
+            await sendPushToUser({
+                userId,
+                title,
+                body,
+                data: {
+                    ...data,
+                    notificationId: notification.id,
+                    tripId: tripId || null,
+                    type,
+                },
+                sendPushFn,
+            });
         }
 
         if (email && POLICY.emailTypes.has(type)) {
@@ -522,5 +538,8 @@ module.exports = {
     runEveningWraps,
     runBookingAlerts,
     runAllForUser,
+    isQuietHours,
+    todaysNotificationCount,
+    todaysLiveAlertCount,
     POLICY,
 };
