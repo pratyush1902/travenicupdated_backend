@@ -463,8 +463,8 @@ async function run() {
     const lateAndOffTrip = buildSampleTrip({ todayStr, stops: baseStops });
     const osrmFailOut = await evaluate_trip_state(
       lateAndOffTrip,
-      { lat: 27.50, lng: 88.75 }, // far & late by clock, but OSRM offline
-      new Date('2026-12-26T08:00:00Z'),
+      { lat: 27.50, lng: 88.75 }, // far & late during active Stop Two window (12:00 IST), but OSRM offline
+      new Date('2026-12-26T06:30:00Z'),
       { routingTableFn: makeOsrmFailTable(), roadRouteFn: makeRoadFail() }
     );
     assert.notStrictEqual(osrmFailOut.state, 'OFF_ROUTE');

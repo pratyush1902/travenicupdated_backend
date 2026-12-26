@@ -1519,12 +1519,16 @@ async function executeNearbySearch({
     };
   });
 
+  const openTier = (status) => (status === 'OPEN' ? 2 : status === 'UNKNOWN' ? 1 : 0);
+
   enriched.sort((a, b) => {
     if (isHealthcare) {
       const aRank = a.travelTimeMinutes ?? (a.distanceKm != null ? a.distanceKm * 2.5 : 9999);
       const bRank = b.travelTimeMinutes ?? (b.distanceKm != null ? b.distanceKm * 2.5 : 9999);
       return aRank - bRank;
     }
+    const openDiff = openTier(b.openStatus) - openTier(a.openStatus);
+    if (openDiff !== 0) return openDiff;
     return b._score - a._score;
   });
 

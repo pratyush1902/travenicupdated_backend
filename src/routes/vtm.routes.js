@@ -11,7 +11,7 @@ const {
   getFallbackStops,
 } = require('../controllers/vtmLocation.controller');
 const { searchNearbyMore, confirmAddNearbyToPlan } = require('../controllers/vtmNearby.controller');
-const { evaluateLive, applyLive, skipLive, undoLive, getAppStatus, registerAppNotifyInterest, trackBrowserBannerEvent } = require('../controllers/vtmLive.controller');
+const { evaluateLive, applyLive, skipLive, undoLive, visitCheckInLive, getAppStatus, registerAppNotifyInterest, trackBrowserBannerEvent } = require('../controllers/vtmLive.controller');
 
 // Public app release flag for web browser banner
 router.get('/app-config', getAppStatus);
@@ -37,6 +37,7 @@ router.post('/live/evaluate', evaluateLive);
 router.post('/live/apply', applyLive);
 router.post('/live/skip', skipLive);
 router.post('/live/undo', undoLive);
+router.post('/live/visit-checkin', visitCheckInLive);
 
 // Travel Manager assistant — grounded chat about the active trip
 router.post('/chat', aiBurstLimiter, chat);

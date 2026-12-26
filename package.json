@@ -15,6 +15,7 @@
     "test:demo": "node src/tests/demo.part2.test.js",
     "test:part3": "node src/tests/tripState.part3.test.js",
     "test:part4": "node src/tests/browserBanner.part4.test.js",
+    "test:partA": "node src/tests/liveLogic.partA.test.js",
     "demo:seed": "node prisma/seed-demo.js",
     "demo:clean": "node prisma/seed-demo.js --clean",
     "db:migrate": "npx prisma migrate dev",

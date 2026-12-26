@@ -6,6 +6,7 @@ const {
   applyLiveProposal,
   undoLiveChange,
   skipLiveSuggestion,
+  recordVisitCheckIn,
 } = require('../services/tripState.service');
 const { trackEvent } = require('../services/analytics.service');
 const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
@@ -212,11 +213,25 @@ async function trackBrowserBannerEvent(req, res) {
   }
 }
 
+async function visitCheckInLive(req, res) {
+  try {
+    const userId = req.user.userId;
+    const { tripId, blockId, spotId = null, response } = req.body || {};
+    const out = await recordVisitCheckIn({ userId, tripId, blockId, spotId, response });
+    if (!out.ok) return res.status(out.status || 400).json(out);
+    return res.status(200).json(out);
+  } catch (err) {
+    logger.error('visitCheckInLive error:', sanitizeErrorMessage(err));
+    return res.status(500).json({ error: 'Could not save stop check-in response.' });
+  }
+}
+
 module.exports = {
   evaluateLive,
   applyLive,
   skipLive,
   undoLive,
+  visitCheckInLive,
   getAppStatus,
   registerAppNotifyInterest,
   trackBrowserBannerEvent,

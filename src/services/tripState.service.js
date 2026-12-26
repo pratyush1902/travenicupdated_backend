@@ -85,6 +85,152 @@ function resolveSpotTimingInfo(spot, timeZone, now) {
   };
 }
 
+function openStatusRank(status) {
+  if (status === 'OPEN') return 2;
+  if (status === 'UNKNOWN') return 1;
+  return 0;
+}
+
+function sortSuggestionsOpenFirst(cards = []) {
+  return [...cards].sort((a, b) => openStatusRank(b.openStatus) - openStatusRank(a.openStatus));
+}
+
+function formatOpenAwareSuggestionCopy(suggestions = [], prefixText) {
+  if (!suggestions.length) return prefixText;
+  const openCount = suggestions.filter((s) => s.openStatus === 'OPEN').length;
+  const unknownCount = suggestions.filter((s) => s.openStatus !== 'OPEN').length;
+  if (unknownCount === 0) {
+    return `${prefixText} Here are verified places open now nearby from our database.`;
+  }
+  if (openCount > 0) {
+    return `${prefixText} Places confirmed open now are ranked first; please call to confirm timings where hours are unconfirmed.`;
+  }
+  return `${prefixText} Here are verified places from our database, though their hours are unconfirmed — please call to confirm before visiting.`;
+}
+
+function parseBlockVisitFlags(b, visitedIds) {
+  const metaStatus = b.metadata?.visitStatus || (b.metadata?.visited ? 'visited' : null);
+  const visited = (b.spotId ? visitedIds.has(b.spotId) : false) || metaStatus === 'visited';
+  const skipped = !visited && metaStatus === 'skipped';
+  const stillGoing = !visited && !skipped && metaStatus === 'still_going';
+  const visitStatus = visited ? 'visited' : skipped ? 'skipped' : stillGoing ? 'still_going' : 'unknown';
+  return { visited, skipped, stillGoing, visitStatus };
+}
+
+function buildVisitCheckInPrompt(blk) {
+  if (!blk) return null;
+  const scheduledWindow = blk.startTime ? `${blk.startTime}${blk.endTime ? `–${blk.endTime}` : ''}` : null;
+  return {
+    promptType: 'VISIT_CHECKIN',
+    blockId: blk.id,
+    spotId: blk.spotId || null,
+    stopTitle: blk.title,
+    scheduledWindow,
+    question: `Did you visit ${blk.title}?`,
+    options: ['Yes', 'Skipped', 'Still going'],
+  };
+}
+
+function detectInterCityTransferDay(trip, orderedDays, activeDay, rawBlocks, timeZone) {
+  const hasInterCityBlock = (rawBlocks || []).some((b) => {
+    if (b.blockType !== 'TRAVEL') return false;
+    if (b.travelType === 'inter_destination') return true;
+    const fromDest = b.fromSpot?.destinationId || b.metadata?.fromDestinationId || null;
+    const toDest = b.toSpot?.destinationId || b.metadata?.toDestinationId || null;
+    if (fromDest && toDest && fromDest !== toDest) return true;
+    const text = `${b.title || ''} ${b.description || ''}`;
+    return /\b(inter-?city|flight|train|railway|airport|highway transfer|transfer to|city transfer)\b/i.test(text);
+  });
+  if (hasInterCityBlock) return true;
+
+  if (activeDay?.destinationId && Array.isArray(orderedDays) && orderedDays.length > 1) {
+    const idx = orderedDays.findIndex((d) => d.id === activeDay.id);
+    if (idx > 0 && orderedDays[idx - 1]?.destinationId && orderedDays[idx - 1].destinationId !== activeDay.destinationId) {
+      return true;
+    }
+  }
+
+  const activeDayIso = activeDay?.date instanceof Date
+    ? activeDay.date.toISOString().slice(0, 10)
+    : String(activeDay?.date || '').slice(0, 10);
+  const transitTypes = new Set(['FLIGHT', 'TRAIN', 'BUS', 'FERRY']);
+  for (const eb of trip?.externalBookings || []) {
+    if (eb.status !== 'CONFIRMED' || !transitTypes.has(eb.type)) continue;
+    const sameDayNumber = eb.dayNumber != null && activeDay?.dayNumber != null && eb.dayNumber === activeDay.dayNumber;
+    const depIso = eb.departureTime ? getLocalClock(timeZone, new Date(eb.departureTime)).isoDate : null;
+    const sameDate = Boolean(depIso && activeDayIso && depIso === activeDayIso);
+    if (sameDayNumber || sameDate) return true;
+  }
+
+  return false;
+}
+
+function isHotelTravelText(text) {
+  return /\b(hotel|hostel|stay|resort|homestay|lodge|guesthouse|check[- ]?in|check[- ]?out|accommodation)\b/i.test(String(text || ''));
+}
+
+async function detectHotelToStopTravel({
+  trip,
+  travelBlocks,
+  enrichedBlocks,
+  location,
+  hotelCoords,
+  relNowMinutes,
+  roadRouteFn,
+}) {
+  for (const tb of travelBlocks || []) {
+    const mentionsHotel = isHotelTravelText(`${tb.title || ''} ${tb.description || ''}`)
+      || tb.metadata?.legType === 'hotel_to_stop'
+      || Boolean(tb.metadata?.fromHotel || tb.metadata?.toHotel);
+    if (!mentionsHotel) continue;
+    if (tb.startMinutes == null && tb.endMinutes == null) {
+      if (!enrichedBlocks.some((b) => b.visited)) return { isHotelTravel: true, osrmFailed: false };
+    } else {
+      const winStart = (tb.startMinutes ?? tb.endMinutes) - 20;
+      const winEnd = (tb.endMinutes ?? tb.startMinutes) + 20;
+      if (relNowMinutes >= winStart && relNowMinutes <= winEnd) {
+        return { isHotelTravel: true, osrmFailed: false };
+      }
+    }
+  }
+
+  if (hotelCoords && isValidCoord(hotelCoords.lat, hotelCoords.lng) && location && isValidCoord(location.lat, location.lng)) {
+    const distToHotel = haversineKm(location.lat, location.lng, hotelCoords.lat, hotelCoords.lng);
+    if (distToHotel <= VTM_LIVE_CONFIG.offRouteKm) {
+      return { isHotelTravel: true, osrmFailed: false };
+    }
+    const targetStops = enrichedBlocks.filter((b) => !b.skipped && b.hasCoordinates);
+    if (targetStops.length > 0) {
+      const candidateStop = targetStops.find((b) => !b.visited) || targetStops[targetStops.length - 1];
+      const road = await roadRouteFn([
+        { lat: hotelCoords.lat, lng: hotelCoords.lng },
+        { lat: candidateStop.lat, lng: candidateStop.lng },
+      ]);
+      if (road?.ok && road?.osrmUsed && Array.isArray(road.coordinates) && road.coordinates.length >= 2) {
+        const corridorDist = distanceToPolylineKm(location, road.coordinates);
+        if (typeof corridorDist === 'number' && corridorDist <= VTM_LIVE_CONFIG.offRouteKm) {
+          return { isHotelTravel: true, osrmFailed: false };
+        }
+      } else if (!road?.osrmUsed) {
+        return { isHotelTravel: false, osrmFailed: true };
+      }
+    }
+  }
+
+  const hasConfirmedHotel = (trip?.externalBookings || []).some(
+    (eb) => eb.status === 'CONFIRMED' && (eb.type === 'HOTEL' || eb.type === 'HOSTEL')
+  );
+  if (hasConfirmedHotel && enrichedBlocks.length > 0) {
+    const noneVisitedYet = !enrichedBlocks.some((b) => b.visited);
+    const firstStart = enrichedBlocks[0]?.startMinutes;
+    if (noneVisitedYet && firstStart !== null && relNowMinutes <= firstStart + 15) {
+      return { isHotelTravel: true, osrmFailed: false };
+    }
+  }
+
+  return { isHotelTravel: false, osrmFailed: false };
+}
+
 function isQuietHoursInZone(timeZone, now = new Date()) {
   const clock = getLocalClock(timeZone, now);
   const startMin = parseHM(VTM_LIVE_CONFIG.quietHours?.start || '22:00') ?? 22 * 60;
@@ -181,16 +327,30 @@ function selectActiveDayAndBlocks(trip, localClock, visitedIds = new Set()) {
     ? localClock.minutesFromMidnight + 1440
     : localClock.minutesFromMidnight;
 
-  // Normalize block start/end minutes onto continuous day timeline (supports 23:30 -> 01:30 crossing midnight)
-  let sawEvening = false;
-  const blocks = rawBlocks
-    .filter((b) => b.blockType !== 'TRAVEL' && b.blockType !== 'FREE_TIME')
-    .map((b) => {
+  const normalizeWindow = (() => {
+    let sawEvening = false;
+    return (b) => {
       let sMin = parseHM(b.startTime);
       let eMin = parseHM(b.endTime);
       if (sMin !== null && sMin >= 18 * 60) sawEvening = true;
       if (sMin !== null && sawEvening && sMin < 300) sMin += 1440;
       if (eMin !== null && ((sMin !== null && eMin < sMin) || (sawEvening && eMin < 300))) eMin += 1440;
+      return { sMin, eMin };
+    };
+  })();
+
+  const normalizedRaw = rawBlocks.map((b) => {
+    const { sMin, eMin } = normalizeWindow(b);
+    return { ...b, startMinutes: sMin, endMinutes: eMin };
+  });
+
+  const travelBlocks = normalizedRaw.filter((b) => b.blockType === 'TRAVEL');
+  const isInterCityTransferDay = detectInterCityTransferDay(trip, days, activeDay, rawBlocks, localClock.timeZone || 'Asia/Kolkata');
+
+  const blocks = normalizedRaw
+    .filter((b) => b.blockType !== 'TRAVEL' && b.blockType !== 'FREE_TIME')
+    .map((b) => {
+      const visitFlags = parseBlockVisitFlags(b, visitedIds);
       return {
         id: b.id,
         slotId: b.slotId,
@@ -201,12 +361,15 @@ function selectActiveDayAndBlocks(trip, localClock, visitedIds = new Set()) {
         description: b.description || null,
         startTime: b.startTime || null,
         endTime: b.endTime || null,
-        startMinutes: sMin,
-        endMinutes: eMin,
+        startMinutes: b.startMinutes,
+        endMinutes: b.endMinutes,
         duration: b.duration || b.spot?.visitDurationMinutes || 60,
         orderIndex: b.orderIndex || 0,
         metadata: b.metadata || {},
-        visited: b.spotId ? visitedIds.has(b.spotId) : Boolean(b.metadata?.visited),
+        visited: visitFlags.visited,
+        skipped: visitFlags.skipped,
+        stillGoing: visitFlags.stillGoing,
+        visitStatus: visitFlags.visitStatus,
         spot: b.spot || null,
         hasCoordinates: Boolean(b.spot && isValidCoord(b.spot.latitude, b.spot.longitude)),
         lat: b.spot && isValidCoord(b.spot.latitude, b.spot.longitude) ? b.spot.latitude : null,
@@ -219,6 +382,8 @@ function selectActiveDayAndBlocks(trip, localClock, visitedIds = new Set()) {
     legacyTripDay: null,
     isLegacy: false,
     blocks,
+    travelBlocks,
+    isInterCityTransferDay,
     relNowMinutes,
     overnightFromYesterday,
   };
@@ -409,7 +574,9 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
           routingTableFn,
           skipQuotaCheck: true,
         });
-        suggestions = (nb?.cards || []).slice(0, VTM_LIVE_CONFIG.resultsPerAnswer || 3);
+        suggestions = sortSuggestionsOpenFirst(
+          (nb?.cards || []).slice(0, VTM_LIVE_CONFIG.resultsPerAnswer || 3)
+        );
       } catch {
         suggestions = [];
       }
@@ -422,7 +589,7 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
       sendNotification: suggestions.length > 0 && !isQuietHoursInZone(defaultTimeZone, nowDate),
       headline: 'No active trip right now',
       message: suggestions.length > 0
-        ? 'You have no active trip today. Here are verified nearby places — or start a new plan anytime.'
+        ? formatOpenAwareSuggestionCopy(suggestions, 'You have no active trip today.')
         : 'You have no active trip today. Start a new trip plan whenever you are ready to explore.',
       suggestions,
       noNearbySuggestions: suggestions.length === 0,
@@ -437,7 +604,7 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
       (Array.isArray(trip.spotVisits) ? trip.spotVisits.map((v) => v.spotId) : [])
   );
 
-  const selected = selectActiveDayAndBlocks(trip, localClock, visitedIds);
+  const selected = selectActiveDayAndBlocks(trip, { ...localClock, timeZone: defaultTimeZone }, visitedIds);
 
   // Legacy itinerary fallback (TripDay -> ItineraryItem without modern Slot/Block structure)
   if (selected.isLegacy) {
@@ -460,7 +627,7 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
     return evaluate_trip_state(null, location, nowDate, deps);
   }
 
-  const { activeDay, blocks, relNowMinutes } = selected;
+  const { activeDay, blocks, travelBlocks = [], isInterCityTransferDay = false, relNowMinutes } = selected;
   const dayDate = activeDay.date instanceof Date ? activeDay.date : nowDate;
   const { protectedBlockIds, bookingItems } = collectProtectedBookings(trip, activeDay.dayNumber, blocks);
   const enrichedBlocks = blocks.map((b) => ({
@@ -468,7 +635,17 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
     protectedBooking: protectedBlockIds.has(b.id),
   }));
 
-  const unvisitedBlocks = enrichedBlocks.filter((b) => !b.visited);
+  const unvisitedBlocks = enrichedBlocks.filter((b) => !b.visited && !b.skipped);
+  const pastUnknownStops = unvisitedBlocks.filter(
+    (b) => b.endMinutes !== null && relNowMinutes > b.endMinutes && !b.stillGoing
+  );
+  // Real-user rule: If an earlier stop's visit is unknown (past endMinutes without "Still going"), do NOT mark user late for it.
+  const eligibleStopsForTiming = unvisitedBlocks.filter(
+    (b) => !(b.endMinutes !== null && relNowMinutes > b.endMinutes && !b.stillGoing)
+  );
+  const visitCheckInPrompt = pastUnknownStops.length > 0
+    ? buildVisitCheckInPrompt(pastUnknownStops[0])
+    : null;
   const locatedUnvisited = unvisitedBlocks.filter((b) => b.hasCoordinates);
   const quietHours = isQuietHoursInZone(defaultTimeZone, nowDate);
 
@@ -589,6 +766,7 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
           whenToLeave,
         },
         missesLaterStop,
+        visitCheckInPrompt,
         proposal: proposalData,
         otherOptions: [],
         atRiskBookings: risks,
@@ -598,8 +776,53 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
   }
 
   // ── 3. OFF_ROUTE (> 5 km from every stop today AND from road route) ──────
-  let osrmFailedForTrip = false;
-  if (hasValidLoc && locatedUnvisited.length > 0) {
+  // Part A Exclusions: Never send OFF_ROUTE:
+  // - before the first stop
+  // - when travelling between the hotel and a stop
+  // - after the last stop
+  // - on a day with a planned transfer between cities
+  const firstScheduledStop = enrichedBlocks[0] || null;
+  const lastScheduledStop = enrichedBlocks[enrichedBlocks.length - 1] || null;
+  const hasAnyResolvedToday = enrichedBlocks.some((b) => b.visited || b.skipped);
+  const isBeforeFirstStop = Boolean(
+    firstScheduledStop &&
+    !hasAnyResolvedToday &&
+    firstScheduledStop.startMinutes !== null &&
+    relNowMinutes < firstScheduledStop.startMinutes
+  );
+  const isAfterLastStop = Boolean(
+    enrichedBlocks.length > 0 &&
+    (unvisitedBlocks.length === 0 ||
+      (!unvisitedBlocks.some((b) => b.stillGoing) &&
+        lastScheduledStop?.endMinutes !== null &&
+        relNowMinutes > lastScheduledStop.endMinutes))
+  );
+
+  let hotelTravelCheck = { isHotelTravel: false, osrmFailed: false };
+  if (hasValidLoc && !isBeforeFirstStop && !isAfterLastStop && !isInterCityTransferDay) {
+    hotelTravelCheck = await detectHotelToStopTravel({
+      trip,
+      travelBlocks,
+      enrichedBlocks,
+      location,
+      hotelCoords: deps.hotelCoords || trip.hotelLocation || location?.hotelLocation || null,
+      relNowMinutes,
+      roadRouteFn,
+    });
+  }
+
+  const offRouteSuppressedReason = isInterCityTransferDay
+    ? 'planned_city_transfer'
+    : isBeforeFirstStop
+    ? 'before_first_stop'
+    : isAfterLastStop
+    ? 'after_last_stop'
+    : hotelTravelCheck.isHotelTravel
+    ? 'hotel_to_stop_travel'
+    : null;
+
+  let osrmFailedForTrip = Boolean(hotelTravelCheck.osrmFailed);
+  if (hasValidLoc && locatedUnvisited.length > 0 && !offRouteSuppressedReason) {
     let minStopDistKm = Infinity;
     for (const blk of locatedUnvisited) {
       const d = haversineKm(location.lat, location.lng, blk.lat, blk.lng);
@@ -662,6 +885,7 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
               after: serializeBlocksPreview(validateCandidatePlanAgainstItineraryChecks(dropLast, dayDate, defaultTimeZone, nowDate)),
             },
           ],
+          visitCheckInPrompt,
           atRiskBookings: risks,
           actions: ['Yes, change it', 'Keep my plan', 'Other options'],
         };
@@ -669,9 +893,9 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
     }
   }
 
-  // ── 4 & 5 & 6: Travel ETA to next timed/located stop ─────────────────────
-  const nextStop = unvisitedBlocks[0] || null;
-  const nextLocated = locatedUnvisited[0] || null;
+  // ── 4 & 5 & 6: Travel ETA to next eligible stop ──────────────────────────
+  const nextStop = eligibleStopsForTiming[0] || null;
+  const nextLocated = eligibleStopsForTiming.find((b) => b.hasCoordinates) || null;
   let etaToNextMin = null;
   let distanceToNextKm = null;
 
@@ -695,7 +919,7 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
   // Rule 12:
   // - If plan has no times (!startMinutes && !endMinutes), NEVER mark user late.
   // - If OSRM failed for travel calculation, NEVER send guessed RUNNING_LATE alerts.
-  const timedRemaining = unvisitedBlocks.filter((b) => b.startMinutes !== null || b.endMinutes !== null);
+  const timedRemaining = eligibleStopsForTiming.filter((b) => b.startMinutes !== null || b.endMinutes !== null);
   if (!osrmFailedForTrip && timedRemaining.length > 0) {
     const checkStop = nextStop && (nextStop.startMinutes !== null || nextStop.endMinutes !== null)
       ? nextStop
@@ -802,6 +1026,8 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
         message: `${reasonMsg} Want to adjust today's plan?`,
         proposal: primary,
         otherOptions: others,
+        visitCheckInPrompt,
+        offRouteSuppressedReason,
         atRiskBookings: risks,
         actions: ['Yes, change it', 'Keep my plan', 'Other options'],
       };
@@ -809,7 +1035,7 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
   }
 
   // ── 5. FREE_TIME (>= 45 min before next stop, or day with no stops) ──────
-  const nextTimed = unvisitedBlocks.find((b) => b.startMinutes !== null && b.startMinutes >= relNowMinutes) || null;
+  const nextTimed = eligibleStopsForTiming.find((b) => b.startMinutes !== null && b.startMinutes >= relNowMinutes) || null;
   const isNoStopsDay = enrichedBlocks.length === 0;
   const freeGapMinutes = isNoStopsDay
     ? 120
@@ -838,9 +1064,10 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
           routingTableFn,
           skipQuotaCheck: true,
         });
-        suggestions = (res?.cards || [])
-          .filter((c) => !c.travelTimeMinutes || c.travelTimeMinutes * 2 + 25 <= freeGapMinutes)
-          .slice(0, VTM_LIVE_CONFIG.resultsPerAnswer || 3);
+        suggestions = sortSuggestionsOpenFirst(
+          (res?.cards || [])
+            .filter((c) => !c.travelTimeMinutes || c.travelTimeMinutes * 2 + 25 <= freeGapMinutes)
+        ).slice(0, VTM_LIVE_CONFIG.resultsPerAnswer || 3);
       } catch {
         suggestions = [];
       }
@@ -857,10 +1084,12 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
       sendNotification: suggestions.length > 0 && !quietHours,
       headline: isNoStopsDay ? 'Free day ahead' : `${Math.round(freeGapMinutes)} min free gap`,
       message: suggestions.length > 0
-        ? `You have ${gapLabel}. Here are open verified places nearby from our database that fit your window.`
+        ? formatOpenAwareSuggestionCopy(suggestions, `You have ${gapLabel}.`)
         : `You have ${gapLabel}. Showing your plan without extra suggestions (no matching verified nearby places in our database right now).`,
       suggestions,
       noNearbySuggestions: suggestions.length === 0,
+      visitCheckInPrompt,
+      offRouteSuppressedReason,
       otherOptions: [],
       atRiskBookings: [],
       actions: [],
@@ -889,6 +1118,8 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
     headline: targetForTrack ? `On track for ${targetForTrack.title}` : 'On track today',
     message: targetForTrack
       ? `Next up: **${targetForTrack.title}**${arrivalLabel ? ` (est. arrival ${arrivalLabel})` : ''}.${trackTiming && !trackTiming.hasHours ? ' Please confirm timings.' : ''}${osrmFailedForTrip ? ' Live road ETA unavailable right now — showing scheduled plan.' : ''}`
+      : visitCheckInPrompt
+      ? `Today's scheduled window has wrapped up. Let us know if you visited **${visitCheckInPrompt.stopTitle}**.`
       : 'All planned stops for today are complete. Enjoy your evening!',
     nextStop: targetForTrack
       ? {
@@ -904,6 +1135,8 @@ async function evaluate_trip_state(trip, location, now = new Date(), deps = {}) 
       : null,
     suggestions: [],
     otherOptions: [],
+    visitCheckInPrompt,
+    offRouteSuppressedReason,
     atRiskBookings: [],
     actions: [],
   };
@@ -951,7 +1184,11 @@ async function evaluateLiveTripForUser({
               include: {
                 blocks: {
                   orderBy: { orderIndex: 'asc' },
-                  include: { spot: true },
+                  include: {
+                    spot: true,
+                    fromSpot: { select: { id: true, destinationId: true } },
+                    toSpot: { select: { id: true, destinationId: true } },
+                  },
                 },
               },
             },
@@ -994,6 +1231,31 @@ async function evaluateLiveTripForUser({
 
   // Group trip rule: Live trip help MUST use ONLY the trip owner's location
   let effectiveLocation = null;
+  const resolvedDeps = { userId, ...deps };
+  if (trip && !resolvedDeps.hotelCoords && trip.destinationId) {
+    const hotelBooking = (trip.externalBookings || []).find(
+      (eb) => eb.status === 'CONFIRMED' && (eb.type === 'HOTEL' || eb.type === 'HOSTEL') && eb.title
+    );
+    if (hotelBooking?.title) {
+      const firstWord = hotelBooking.title.trim().split(/\s+/)[0];
+      if (firstWord && firstWord.length >= 3) {
+        const stayMatch = await prisma.exclusiveListing.findFirst({
+          where: {
+            destinationId: trip.destinationId,
+            isActive: true,
+            verifiedAt: { not: null },
+            ...VTM_LIVE_CONFIG.getDemoFilter(),
+            name: { contains: firstWord, mode: 'insensitive' },
+          },
+          select: { latitude: true, longitude: true },
+        }).catch(() => null);
+        if (stayMatch && isValidCoord(stayMatch.latitude, stayMatch.longitude)) {
+          resolvedDeps.hotelCoords = { lat: stayMatch.latitude, lng: stayMatch.longitude };
+        }
+      }
+    }
+  }
+
   if (trip) {
     const isOwner = trip.userId === userId;
     if (isOwner && location && isValidCoord(location.lat, location.lng)) {
@@ -1013,7 +1275,7 @@ async function evaluateLiveTripForUser({
     effectiveLocation = location;
   }
 
-  const evalResult = await evaluate_trip_state(trip, effectiveLocation, nowDate, deps);
+  const evalResult = await evaluate_trip_state(trip, effectiveLocation, nowDate, resolvedDeps);
 
   // Check same-day skip suppression
   let suppressedToday = false;
@@ -1271,6 +1533,80 @@ async function skipLiveSuggestion({ userId, tripId, state, actionType }) {
   };
 }
 
+async function recordVisitCheckIn({ userId, tripId, blockId, spotId = null, response }) {
+  const normalized = String(response || '').trim().toLowerCase().replace(/\s+/g, '_');
+  const mapStatus = {
+    yes: 'visited',
+    visited: 'visited',
+    skipped: 'skipped',
+    skip: 'skipped',
+    still_going: 'still_going',
+  };
+  const visitStatus = mapStatus[normalized];
+  if (!visitStatus) {
+    return { ok: false, status: 400, error: 'response must be Yes, Skipped, or Still going.' };
+  }
+  if (!tripId || !blockId) {
+    return { ok: false, status: 400, error: 'tripId and blockId are required.' };
+  }
+
+  const trip = await prisma.trip.findFirst({
+    where: { id: tripId, OR: [{ userId }, { members: { some: { userId } } }] },
+    select: { id: true, userId: true },
+  });
+  if (!trip) return { ok: false, status: 404, error: 'Trip not found.' };
+
+  const block = await prisma.block.findFirst({
+    where: { id: blockId, slot: { day: { tripId: trip.id } } },
+    select: { id: true, title: true, spotId: true, metadata: true },
+  });
+  if (!block) return { ok: false, status: 404, error: 'Itinerary stop not found.' };
+
+  const targetSpotId = spotId || block.spotId || null;
+  const currentMeta = block.metadata && typeof block.metadata === 'object' ? block.metadata : {};
+  const nextMeta = {
+    ...currentMeta,
+    visitStatus,
+    visitUpdatedAt: new Date().toISOString(),
+  };
+
+  if (visitStatus === 'visited' && targetSpotId) {
+    const existing = await prisma.spotVisit.findFirst({
+      where: { userId: trip.userId, spotId: targetSpotId, tripId: trip.id },
+    });
+    if (!existing) {
+      await prisma.spotVisit.create({
+        data: { userId: trip.userId, spotId: targetSpotId, tripId: trip.id },
+      });
+    }
+  }
+
+  await prisma.block.update({
+    where: { id: block.id },
+    data: { metadata: nextMeta },
+  });
+
+  await trackEvent({
+    userId,
+    tripId: trip.id,
+    eventType: 'vtm_live_visit_checkin',
+    metadata: { visitStatus, hasSpotId: Boolean(targetSpotId) },
+  });
+
+  return {
+    ok: true,
+    visitStatus,
+    blockId: block.id,
+    stopTitle: block.title,
+    message:
+      visitStatus === 'visited'
+        ? `Marked ${block.title} as visited.`
+        : visitStatus === 'skipped'
+        ? `Marked ${block.title} as skipped for today.`
+        : `Okay — keeping ${block.title} active on your route.`,
+  };
+}
+
 module.exports = {
   evaluate_trip_state,
   evaluateTripState: evaluate_trip_state,
@@ -1278,5 +1614,6 @@ module.exports = {
   applyLiveProposal,
   undoLiveChange,
   skipLiveSuggestion,
+  recordVisitCheckIn,
   isQuietHoursInZone,
 };
