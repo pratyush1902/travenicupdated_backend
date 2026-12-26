@@ -955,7 +955,7 @@ const SEARCH_NEARBY_TOOL = {
   type: 'function',
   function: {
     name: 'search_nearby',
-    description: 'Searches for real nearby places (food, ATM, fuel, toilet, pharmacy, hospital, activity, spot) using Travenic database and external places provider. The server resolves anchor coordinates; never provide lat/lng.',
+    description: 'Searches for verified nearby places (food, ATM, fuel, toilet, pharmacy, hospital, activity, spot) using Travenic verified database only. The server resolves anchor coordinates; never provide lat/lng.',
     parameters: {
       type: 'object',
       properties: {

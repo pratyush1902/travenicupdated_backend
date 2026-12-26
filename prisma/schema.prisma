@@ -45,6 +45,7 @@ model Destination {
   tripLinks        TripDestination[]
   trips            Trip[]             @relation("PrimaryDestination")
   zones            Zone[]
+  places           Place[]
 
   @@unique([name, stateId])
   @@map("destinations")
@@ -57,10 +58,40 @@ model Zone {
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
   travelSpots   TravelSpot[]
+  places        Place[]
   destination   Destination  @relation(fields: [destinationId], references: [id], onDelete: Cascade)
 
   @@unique([name, destinationId])
   @@map("zones")
+}
+
+model Place {
+  id            String        @id @default(uuid())
+  name          String
+  category      PlaceCategory
+  destinationId String
+  zoneId        String?
+  latitude      Float
+  longitude     Float
+  address       String?
+  phone         String?       @db.VarChar(40)
+  openingHours  Json?         @map("weekly_opening_hours")
+  open24Hours   Boolean       @default(false)
+  priceForOne   Int?
+  dietTags      String[]      @default([])
+  source        String        @default("manual") @db.VarChar(60)
+  verifiedAt    DateTime?
+  isActive      Boolean       @default(true)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  destination   Destination   @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+  zone          Zone?         @relation(fields: [zoneId], references: [id], onDelete: SetNull)
+
+  @@index([category, isActive])
+  @@index([destinationId, category])
+  @@index([latitude, longitude])
+  @@index([verifiedAt])
+  @@map("places")
 }
 
 model TravelSpot {
@@ -77,6 +108,8 @@ model TravelSpot {
   priorityScore          Int             @default(5)
   openingTime            String?         @db.VarChar(5)
   closingTime            String?         @db.VarChar(5)
+  openingHours           Json?           @map("weekly_opening_hours")
+  open24Hours            Boolean         @default(false)
   closedDays             Json?           @default("[]")
   bestMonths             String?
   walkingRequiredMinutes Int             @default(0)
@@ -899,6 +932,10 @@ model ExclusiveListing {
   image            String?
   gallery          String[]          @default([])
   address          String?
+  latitude         Float?
+  longitude        Float?
+  openingHours     Json?             @map("weekly_opening_hours")
+  open24Hours      Boolean           @default(false)
   price            String?
   rating           Float?
   phone            String?
@@ -906,10 +943,15 @@ model ExclusiveListing {
   website          String?
   bookingUrl       String?
   displayOrder     Int               @default(0)
+  verifiedAt       DateTime?
   isActive         Boolean           @default(true)
   createdAt        DateTime          @default(now())
   updatedAt        DateTime
   destinations     Destination       @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+
+  @@index([destinationId, isActive])
+  @@index([latitude, longitude])
+  @@index([verifiedAt])
 }
 
 model TravelerDNAAnswer {
@@ -1135,4 +1177,13 @@ enum ExclusiveCategory {
   FOOD
   SHOPPING
   EXPERIENCE
+}
+
+enum PlaceCategory {
+  food
+  atm
+  fuel
+  toilet
+  pharmacy
+  hospital
 }

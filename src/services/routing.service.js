@@ -116,14 +116,13 @@ async function getNearbyTravelTimesTable(
         return { results: estimatesMap, provider: 'none', osrmUsed: false };
     }
 
-    const buildHaversineEstimates = () => {
+    const buildApproxDistances = () => {
         for (const c of validCandidates) {
             const distKm = Math.round(haversineKm(origin.lat, origin.lng, c.lat, c.lng) * 10) / 10;
-            const estMinutes = Math.max(1, Math.round((distKm / 25) * 60));
             estimatesMap.set(c.key, {
                 distanceKm: distKm,
-                travelTimeMinutes: estMinutes,
-                travelMode: 'estimated_drive',
+                travelTimeMinutes: null,
+                travelMode: 'approx',
                 estimated: true,
             });
         }
@@ -131,8 +130,8 @@ async function getNearbyTravelTimesTable(
     };
 
     if (process.env.ROUTING_ENABLED === 'false') {
-        buildHaversineEstimates();
-        return { results: estimatesMap, provider: 'haversine', osrmUsed: false };
+        buildApproxDistances();
+        return { results: estimatesMap, provider: 'haversine_approx', osrmUsed: false };
     }
 
     try {
@@ -145,8 +144,8 @@ async function getNearbyTravelTimesTable(
         const distances = data?.distances?.[0];
 
         if (!Array.isArray(durations) || durations.length === 0) {
-            buildHaversineEstimates();
-            return { results: estimatesMap, provider: 'haversine', osrmUsed: false };
+            buildApproxDistances();
+            return { results: estimatesMap, provider: 'haversine_approx', osrmUsed: false };
         }
 
         for (let i = 0; i < validCandidates.length; i++) {
@@ -168,8 +167,8 @@ async function getNearbyTravelTimesTable(
                 const distKm = Math.round(haversineKm(origin.lat, origin.lng, cand.lat, cand.lng) * 10) / 10;
                 estimatesMap.set(cand.key, {
                     distanceKm: distKm,
-                    travelTimeMinutes: Math.max(1, Math.round((distKm / 25) * 60)),
-                    travelMode: 'estimated_drive',
+                    travelTimeMinutes: null,
+                    travelMode: 'approx',
                     estimated: true,
                 });
             }
@@ -177,8 +176,8 @@ async function getNearbyTravelTimesTable(
 
         return { results: estimatesMap, provider: 'osrm_table', osrmUsed: true };
     } catch (err) {
-        logger.warn(`OSRM table fallback to haversine: ${sanitizeErrorMessage(err)}`);
-        buildHaversineEstimates();
-        return { results: estimatesMap, provider: 'haversine', osrmUsed: false };
+        logger.warn(`OSRM table fallback to straight-line approx: ${sanitizeErrorMessage(err)}`);
+        buildApproxDistances();
+        return { results: estimatesMap, provider: 'haversine_approx', osrmUsed: false };
     }
 }

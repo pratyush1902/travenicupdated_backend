@@ -1,4 +1,3 @@
-const axios = require('axios');
 const prisma = require('../config/database');
 const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
 const logger = require('../utils/logger');
@@ -23,6 +22,8 @@ const VALID_CATEGORIES = new Set([
   'spot',
 ]);
 
+const PLACE_TABLE_CATEGORIES = new Set(['food', 'atm', 'fuel', 'toilet', 'pharmacy', 'hospital']);
+
 const VALID_ANCHORS = new Set([
   'current_location',
   'hotel',
@@ -30,9 +31,28 @@ const VALID_ANCHORS = new Set([
   'named_place',
 ]);
 
-// Bounded in-memory geocode cache strictly for city / landmark names (NEVER user coordinates)
-const namedPlaceGeocodeCache = new Map();
-const GEOCODE_CACHE_MAX = 300;
+function isValidCoordPair(lat, lng) {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    (Math.abs(lat) > 0.01 || Math.abs(lng) > 0.01)
+  );
+}
+
+function computeMedianCoords(coordRows) {
+  const valid = (Array.isArray(coordRows) ? coordRows : []).filter((r) => isValidCoordPair(r?.lat ?? r?.latitude, r?.lng ?? r?.longitude));
+  if (valid.length === 0) return null;
+  const lats = valid.map((r) => r.lat ?? r.latitude).sort((a, b) => a - b);
+  const lngs = valid.map((r) => r.lng ?? r.longitude).sort((a, b) => a - b);
+  const mid = Math.floor(valid.length / 2);
+  return { lat: lats[mid], lng: lngs[mid] };
+}
 
 function normalizeText(str) {
   return String(str || '')
@@ -247,82 +267,222 @@ async function getExternalCallsUsedToday() {
   });
 }
 
-async function geocodePlaceName(placeQuery, { httpGet = axios.get, timeoutMs = VTM_LIVE_CONFIG.externalPlacesTimeoutMs } = {}) {
+async function inferDestinationFromCoords(lat, lng) {
+  if (!isValidCoordPair(lat, lng)) return null;
+  const delta = 0.65; // ~72km max attribution window for city-level gap tracking
+
+  const [nearestPlace, nearestSpot, nearestExclusive] = await Promise.all([
+    prisma.place.findFirst({
+      where: {
+        isActive: true,
+        verifiedAt: { not: null },
+        latitude: { gte: lat - delta, lte: lat + delta },
+        longitude: { gte: lng - delta, lte: lng + delta },
+        NOT: { AND: [{ latitude: 0 }, { longitude: 0 }] },
+      },
+      select: {
+        latitude: true,
+        longitude: true,
+        destinationId: true,
+        destination: { select: { name: true, state: { select: { name: true } } } },
+      },
+    }),
+    prisma.travelSpot.findFirst({
+      where: {
+        latitude: { gte: lat - delta, lte: lat + delta },
+        longitude: { gte: lng - delta, lte: lng + delta },
+        NOT: { AND: [{ latitude: 0 }, { longitude: 0 }] },
+      },
+      select: {
+        latitude: true,
+        longitude: true,
+        destinationId: true,
+        destination: { select: { name: true, state: { select: { name: true } } } },
+      },
+    }),
+    prisma.exclusiveListing.findFirst({
+      where: {
+        isActive: true,
+        verifiedAt: { not: null },
+        latitude: { gte: lat - delta, lte: lat + delta },
+        longitude: { gte: lng - delta, lte: lng + delta },
+      },
+      select: {
+        latitude: true,
+        longitude: true,
+        destinationId: true,
+        destinations: { select: { name: true, state: { select: { name: true } } } },
+      },
+    }),
+  ]);
+
+  const candidates = [];
+  if (nearestPlace && isValidCoordPair(nearestPlace.latitude, nearestPlace.longitude)) {
+    candidates.push({
+      dist: haversineKm(lat, lng, nearestPlace.latitude, nearestPlace.longitude),
+      destinationId: nearestPlace.destinationId,
+      destinationName: nearestPlace.destination?.name || null,
+      stateName: nearestPlace.destination?.state?.name || null,
+    });
+  }
+  if (nearestSpot && isValidCoordPair(nearestSpot.latitude, nearestSpot.longitude)) {
+    candidates.push({
+      dist: haversineKm(lat, lng, nearestSpot.latitude, nearestSpot.longitude),
+      destinationId: nearestSpot.destinationId,
+      destinationName: nearestSpot.destination?.name || null,
+      stateName: nearestSpot.destination?.state?.name || null,
+    });
+  }
+  if (nearestExclusive && isValidCoordPair(nearestExclusive.latitude, nearestExclusive.longitude)) {
+    candidates.push({
+      dist: haversineKm(lat, lng, nearestExclusive.latitude, nearestExclusive.longitude),
+      destinationId: nearestExclusive.destinationId,
+      destinationName: nearestExclusive.destinations?.name || null,
+      stateName: nearestExclusive.destinations?.state?.name || null,
+    });
+  }
+  candidates.sort((a, b) => a.dist - b.dist);
+  return candidates[0] || null;
+}
+
+/**
+ * Resolve city / area / venue strictly from Travenic's own database:
+ * Destination -> Zone -> Place -> TravelSpot -> ExclusiveListing.
+ * Nominatim is completely disabled for live searches.
+ */
+async function geocodePlaceName(placeQuery) {
   const clean = String(placeQuery || '').trim();
   if (!clean) return null;
 
-  // 1. Check Travenic destinations & spots first (no external HTTP call needed)
-  const destMatch = await prisma.destination.findFirst({
-    where: { name: { contains: clean, mode: 'insensitive' } },
+  // 1. Check Travenic Destination (exact first, then partial)
+  let destMatch = await prisma.destination.findFirst({
+    where: { name: { equals: clean, mode: 'insensitive' } },
     select: {
       id: true,
       name: true,
       state: { select: { name: true } },
-      travelSpots: {
-        select: { latitude: true, longitude: true },
-        take: 25,
+      travelSpots: { select: { latitude: true, longitude: true }, take: 50 },
+      places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 50 },
+      ExclusiveListing: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 25 },
+    },
+  });
+  if (!destMatch) {
+    destMatch = await prisma.destination.findFirst({
+      where: { name: { contains: clean, mode: 'insensitive' } },
+      select: {
+        id: true,
+        name: true,
+        state: { select: { name: true } },
+        travelSpots: { select: { latitude: true, longitude: true }, take: 50 },
+        places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 50 },
+        ExclusiveListing: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 25 },
+      },
+    });
+  }
+
+  if (destMatch) {
+    const median = computeMedianCoords([
+      ...(destMatch.places || []),
+      ...(destMatch.travelSpots || []),
+      ...(destMatch.ExclusiveListing || []),
+    ]);
+    return {
+      lat: median ? median.lat : null,
+      lng: median ? median.lng : null,
+      label: destMatch.name,
+      destinationId: destMatch.id,
+      destinationName: destMatch.name,
+      stateName: destMatch.state?.name || null,
+      country: 'India',
+      source: 'travenic_destination',
+    };
+  }
+
+  // 2. Check Travenic Zone (areas / hubs within destinations)
+  let zoneMatch = await prisma.zone.findFirst({
+    where: { name: { equals: clean, mode: 'insensitive' } },
+    select: {
+      id: true,
+      name: true,
+      destinationId: true,
+      travelSpots: { select: { latitude: true, longitude: true }, take: 30 },
+      places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 30 },
+      destination: {
+        select: {
+          name: true,
+          state: { select: { name: true } },
+          travelSpots: { select: { latitude: true, longitude: true }, take: 30 },
+          places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 30 },
+        },
       },
     },
   });
+  if (!zoneMatch) {
+    zoneMatch = await prisma.zone.findFirst({
+      where: { name: { contains: clean, mode: 'insensitive' } },
+      select: {
+        id: true,
+        name: true,
+        destinationId: true,
+        travelSpots: { select: { latitude: true, longitude: true }, take: 30 },
+        places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 30 },
+        destination: {
+          select: {
+            name: true,
+            state: { select: { name: true } },
+            travelSpots: { select: { latitude: true, longitude: true }, take: 30 },
+            places: { where: { isActive: true, verifiedAt: { not: null } }, select: { latitude: true, longitude: true }, take: 30 },
+          },
+        },
+      },
+    });
+  }
 
-  if (destMatch) {
-    // Prefer Nominatim city center (cached) so outlier / 0,0 spots don't skew city coordinates,
-    // while keeping destinationId & stateName so Travenic DB spots & Sponsored listings still match.
-    const nominatimKey = normalizeText(`${destMatch.name} ${destMatch.state?.name || ''}`);
-    let cityCenter = namedPlaceGeocodeCache.get(nominatimKey) || null;
-    if (!cityCenter) {
-      try {
-        const nominatimBase = (process.env.NOMINATIM_URL || VTM_LIVE_CONFIG.nominatimUrl).replace(/\/+$/, '');
-        const cityQuery = destMatch.state?.name ? `${destMatch.name}, ${destMatch.state.name}` : destMatch.name;
-        const url = `${nominatimBase}/search?q=${encodeURIComponent(cityQuery)}&format=json&limit=1&addressdetails=1`;
-        const { data } = await httpGet(url, {
-          headers: { 'User-Agent': 'Travenic-VTM-Live/1.0 (https://travenic.in)' },
-          timeout: timeoutMs,
-        });
-        const top = Array.isArray(data) ? data[0] : null;
-        const nLat = top ? Number.parseFloat(top.lat) : NaN;
-        const nLng = top ? Number.parseFloat(top.lon) : NaN;
-        if (Number.isFinite(nLat) && Number.isFinite(nLng) && Math.abs(nLat) > 0.01) {
-          cityCenter = {
-            lat: nLat,
-            lng: nLng,
-            label: destMatch.name,
-            destinationId: destMatch.id,
-            destinationName: destMatch.name,
-            stateName: destMatch.state?.name || null,
-            country: top.address?.country || null,
-            source: 'travenic_destination',
-          };
-          if (namedPlaceGeocodeCache.size >= GEOCODE_CACHE_MAX) namedPlaceGeocodeCache.clear();
-          namedPlaceGeocodeCache.set(nominatimKey, cityCenter);
-        }
-      } catch (err) {
-        logger.warn(`City-center Nominatim lookup skipped for "${destMatch.name}": ${sanitizeErrorMessage(err)}`);
-      }
-    }
-    if (cityCenter) return cityCenter;
+  if (zoneMatch) {
+    const median =
+      computeMedianCoords([...(zoneMatch.places || []), ...(zoneMatch.travelSpots || [])]) ||
+      computeMedianCoords([...(zoneMatch.destination?.places || []), ...(zoneMatch.destination?.travelSpots || [])]);
+    return {
+      lat: median ? median.lat : null,
+      lng: median ? median.lng : null,
+      label: zoneMatch.name,
+      zoneId: zoneMatch.id,
+      destinationId: zoneMatch.destinationId,
+      destinationName: zoneMatch.destination?.name || null,
+      stateName: zoneMatch.destination?.state?.name || null,
+      country: 'India',
+      source: 'travenic_zone',
+    };
+  }
 
-    // Median fallback across valid non-zero destination coordinates (resistant to outliers & 0,0)
-    const valid = destMatch.travelSpots.filter(
-      (s) =>
-        typeof s.latitude === 'number' &&
-        typeof s.longitude === 'number' &&
-        (Math.abs(s.latitude) > 0.01 || Math.abs(s.longitude) > 0.01)
-    );
-    if (valid.length > 0) {
-      const sortedLats = valid.map((s) => s.latitude).sort((a, b) => a - b);
-      const sortedLngs = valid.map((s) => s.longitude).sort((a, b) => a - b);
-      const mid = Math.floor(valid.length / 2);
-      return {
-        lat: sortedLats[mid],
-        lng: sortedLngs[mid],
-        label: destMatch.name,
-        destinationId: destMatch.id,
-        destinationName: destMatch.name,
-        stateName: destMatch.state?.name || null,
-        source: 'travenic_destination',
-      };
-    }
+  // 3. Check Travenic Place, TravelSpot, and ExclusiveListing records (excluding 0,0)
+  const placeMatch = await prisma.place.findFirst({
+    where: {
+      isActive: true,
+      verifiedAt: { not: null },
+      name: { contains: clean, mode: 'insensitive' },
+      NOT: { AND: [{ latitude: 0 }, { longitude: 0 }] },
+    },
+    select: {
+      id: true,
+      name: true,
+      latitude: true,
+      longitude: true,
+      destinationId: true,
+      destination: { select: { name: true, state: { select: { name: true } } } },
+    },
+  });
+  if (placeMatch && isValidCoordPair(placeMatch.latitude, placeMatch.longitude)) {
+    return {
+      lat: placeMatch.latitude,
+      lng: placeMatch.longitude,
+      label: placeMatch.name,
+      destinationId: placeMatch.destinationId,
+      destinationName: placeMatch.destination?.name || null,
+      stateName: placeMatch.destination?.state?.name || null,
+      country: 'India',
+      source: 'travenic_place',
+    };
   }
 
   const spotMatch = await prisma.travelSpot.findFirst({
@@ -339,12 +499,7 @@ async function geocodePlaceName(placeQuery, { httpGet = axios.get, timeoutMs = V
       destination: { select: { name: true, state: { select: { name: true } } } },
     },
   });
-  if (
-    spotMatch &&
-    typeof spotMatch.latitude === 'number' &&
-    typeof spotMatch.longitude === 'number' &&
-    (Math.abs(spotMatch.latitude) > 0.01 || Math.abs(spotMatch.longitude) > 0.01)
-  ) {
+  if (spotMatch && isValidCoordPair(spotMatch.latitude, spotMatch.longitude)) {
     return {
       lat: spotMatch.latitude,
       lng: spotMatch.longitude,
@@ -352,45 +507,39 @@ async function geocodePlaceName(placeQuery, { httpGet = axios.get, timeoutMs = V
       destinationId: spotMatch.destinationId,
       destinationName: spotMatch.destination?.name || null,
       stateName: spotMatch.destination?.state?.name || null,
+      country: 'India',
       source: 'travenic_spot',
     };
   }
 
-  // 2. Cached place-name lookup (never caches user live GPS)
-  const cacheKey = normalizeText(clean);
-  if (namedPlaceGeocodeCache.has(cacheKey)) {
-    return namedPlaceGeocodeCache.get(cacheKey);
-  }
-
-  // 3. Nominatim geocode for landmark / locality name
-  try {
-    const nominatimBase = (process.env.NOMINATIM_URL || VTM_LIVE_CONFIG.nominatimUrl).replace(/\/+$/, '');
-    const url = `${nominatimBase}/search?q=${encodeURIComponent(clean)}&format=json&limit=1&addressdetails=1`;
-    const { data } = await httpGet(url, {
-      headers: { 'User-Agent': 'Travenic-VTM-Live/1.0 (https://travenic.in)' },
-      timeout: timeoutMs,
-    });
-    const top = Array.isArray(data) ? data[0] : null;
-    if (top && top.lat && top.lon) {
-      const lat = Number.parseFloat(top.lat);
-      const lng = Number.parseFloat(top.lon);
-      if (Number.isFinite(lat) && Number.isFinite(lng)) {
-        const result = {
-          lat,
-          lng,
-          label: clean,
-          country: top.address?.country || null,
-          stateName: top.address?.state || null,
-          destinationName: top.address?.city || top.address?.town || top.address?.village || clean,
-          source: 'nominatim',
-        };
-        if (namedPlaceGeocodeCache.size >= GEOCODE_CACHE_MAX) namedPlaceGeocodeCache.clear();
-        namedPlaceGeocodeCache.set(cacheKey, result);
-        return result;
-      }
-    }
-  } catch (err) {
-    logger.warn(`Named-place geocode failed for "${clean}": ${sanitizeErrorMessage(err)}`);
+  const exclMatch = await prisma.exclusiveListing.findFirst({
+    where: {
+      isActive: true,
+      verifiedAt: { not: null },
+      name: { contains: clean, mode: 'insensitive' },
+      latitude: { not: null },
+      longitude: { not: null },
+    },
+    select: {
+      id: true,
+      name: true,
+      latitude: true,
+      longitude: true,
+      destinationId: true,
+      destinations: { select: { name: true, state: { select: { name: true } } } },
+    },
+  });
+  if (exclMatch && isValidCoordPair(exclMatch.latitude, exclMatch.longitude)) {
+    return {
+      lat: exclMatch.latitude,
+      lng: exclMatch.longitude,
+      label: exclMatch.name,
+      destinationId: exclMatch.destinationId,
+      destinationName: exclMatch.destinations?.name || null,
+      stateName: exclMatch.destinations?.state?.name || null,
+      country: 'India',
+      source: 'travenic_exclusive',
+    };
   }
 
   return null;
@@ -485,13 +634,15 @@ async function resolveSearchAnchor({
       };
     }
 
-    const geo = await geocodeFn(hotelQuery) || (destinationName ? await geocodeFn(destinationName) : null);
+    const geo =
+      (await geocodeFn(hotelBooking.title)) ||
+      (destinationName ? await geocodeFn(destinationName) : null);
     if (!geo) {
       return {
         resolved: false,
         anchor: 'hotel',
         reason: 'hotel_geocode_failed',
-        errorMessage: `I found your hotel (${hotelBooking.title}), but couldn't pinpoint its coordinates. Tell me the nearby area or use your current location.`,
+        errorMessage: `I found your hotel (${hotelBooking.title}), but couldn't match its destination or coordinates in our database. Tell me the city/zone or use your current location!`,
       };
     }
 
@@ -646,15 +797,20 @@ async function resolveSearchAnchor({
       }
     }
 
+    const inferredDest =
+      !ctx?.destinationId && isValidCoordPair(validation.coords.lat, validation.coords.lng)
+        ? await inferDestinationFromCoords(validation.coords.lat, validation.coords.lng)
+        : null;
+
     return {
       resolved: true,
       anchor: 'current_location',
       lat: validation.coords.lat,
       lng: validation.coords.lng,
       label: 'your current location',
-      destinationId: ctx?.destinationId || null,
-      destinationName,
-      stateName,
+      destinationId: ctx?.destinationId || inferredDest?.destinationId || null,
+      destinationName: destinationName || inferredDest?.destinationName || null,
+      stateName: stateName || inferredDest?.stateName || null,
       timeZone: tz,
       minutesUntilNextStop,
       nextStopTitle,
@@ -671,15 +827,19 @@ async function resolveSearchAnchor({
         lat: stored.lat,
         lng: stored.lng,
       });
+      const inferredDest =
+        !ctx?.destinationId && isValidCoordPair(stored.lat, stored.lng)
+          ? await inferDestinationFromCoords(stored.lat, stored.lng)
+          : null;
       return {
         resolved: true,
         anchor: 'current_location',
         lat: stored.lat,
         lng: stored.lng,
         label: 'your current location',
-        destinationId: ctx.destinationId || null,
-        destinationName,
-        stateName,
+        destinationId: ctx.destinationId || inferredDest?.destinationId || null,
+        destinationName: destinationName || inferredDest?.destinationName || null,
+        stateName: stateName || inferredDest?.stateName || null,
         timeZone: tz,
         minutesUntilNextStop,
         nextStopTitle,
@@ -718,13 +878,17 @@ function parsePriceNumber(priceStr) {
 function evaluateDietStatus(userDiet, place) {
   if (!userDiet) return { compatible: true, dietStatus: null };
   const target = String(userDiet).trim().toLowerCase();
-  const tags = place.dietTags || {};
+  const tags = place.dietTags && typeof place.dietTags === 'object' && !Array.isArray(place.dietTags) ? place.dietTags : {};
+  const listTags = Array.isArray(place.dietTags) ? place.dietTags.map((t) => String(t).toLowerCase()) : [];
   const spotTags = Array.isArray(place.spotTags) ? place.spotTags.map((t) => String(t).toLowerCase()) : [];
+  const allList = new Set([...listTags, ...spotTags]);
 
   if (target === 'veg' || target === 'vegetarian') {
     const val = tags['diet:vegetarian'];
-    if (val === 'no') return { compatible: false, dietStatus: 'Not vegetarian' };
-    if (val === 'yes' || val === 'only' || spotTags.includes('veg') || spotTags.includes('vegetarian')) {
+    if (val === 'no' || allList.has('non_veg') || allList.has('non-veg') || allList.has('non_vegetarian')) {
+      return { compatible: false, dietStatus: 'Not vegetarian' };
+    }
+    if (val === 'yes' || val === 'only' || allList.has('veg') || allList.has('vegetarian')) {
       return { compatible: true, dietStatus: 'Vegetarian confirmed' };
     }
     return { compatible: true, dietStatus: 'Not confirmed' };
@@ -732,8 +896,8 @@ function evaluateDietStatus(userDiet, place) {
 
   if (target === 'vegan') {
     const val = tags['diet:vegan'];
-    if (val === 'no') return { compatible: false, dietStatus: 'Not vegan' };
-    if (val === 'yes' || val === 'only' || spotTags.includes('vegan')) {
+    if (val === 'no' || allList.has('not_vegan')) return { compatible: false, dietStatus: 'Not vegan' };
+    if (val === 'yes' || val === 'only' || allList.has('vegan')) {
       return { compatible: true, dietStatus: 'Vegan confirmed' };
     }
     return { compatible: true, dietStatus: 'Not confirmed' };
@@ -741,8 +905,8 @@ function evaluateDietStatus(userDiet, place) {
 
   if (target === 'halal') {
     const val = tags['diet:halal'];
-    if (val === 'no') return { compatible: false, dietStatus: 'Not halal' };
-    if (val === 'yes' || val === 'only' || spotTags.includes('halal')) {
+    if (val === 'no' || allList.has('not_halal')) return { compatible: false, dietStatus: 'Not halal' };
+    if (val === 'yes' || val === 'only' || allList.has('halal')) {
       return { compatible: true, dietStatus: 'Halal confirmed' };
     }
     return { compatible: true, dietStatus: 'Not confirmed' };
@@ -750,8 +914,8 @@ function evaluateDietStatus(userDiet, place) {
 
   if (target === 'jain') {
     const val = tags['diet:jain'];
-    if (val === 'no') return { compatible: false, dietStatus: 'Not Jain' };
-    if (val === 'yes' || val === 'only' || spotTags.includes('jain')) {
+    if (val === 'no' || allList.has('not_jain')) return { compatible: false, dietStatus: 'Not Jain' };
+    if (val === 'yes' || val === 'only' || allList.has('jain')) {
       return { compatible: true, dietStatus: 'Jain confirmed' };
     }
     return { compatible: true, dietStatus: 'Not confirmed' };
@@ -761,59 +925,137 @@ function evaluateDietStatus(userDiet, place) {
 }
 
 /**
- * Search Travenic DB (TravelSpot, Activity, ExclusiveListing) near anchor coords.
+ * Search ONLY Travenic DB tables: Place, TravelSpot, Activity, and ExclusiveListing.
+ * - Tourist spots (TravelSpot) NEVER appear for food, atm, fuel, toilet, pharmacy, or hospital.
+ * - Excludes invalid (0,0) records everywhere.
  */
-async function searchTravenicDatabase({ category, query, lat, lng, radiusKm, destinationId = null }) {
+async function searchTravenicDatabase({ category, query, lat = null, lng = null, radiusKm = 2, destinationId = null }) {
   const candidates = [];
-  const latDelta = radiusKm / 111.0;
-  const lngDelta = radiusKm / (111.0 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
+  const hasOrigin = isValidCoordPair(lat, lng);
+  const latDelta = hasOrigin ? radiusKm / 111.0 : null;
+  const lngDelta = hasOrigin ? radiusKm / (111.0 * Math.max(0.2, Math.cos((lat * Math.PI) / 180))) : null;
 
-  // 1. TravelSpot (spots, activities, food markets/hubs)
-  if (['spot', 'activity', 'food'].includes(category)) {
+  // 1. Verified Place table for food, atm, fuel, toilet, pharmacy, hospital (verifiedAt MUST be set)
+  if (PLACE_TABLE_CATEGORIES.has(category)) {
+    const whereClause = {
+      category,
+      isActive: true,
+      verifiedAt: { not: null },
+      NOT: { AND: [{ latitude: 0 }, { longitude: 0 }] },
+    };
+
+    if (hasOrigin) {
+      whereClause.latitude = { gte: lat - latDelta, lte: lat + latDelta };
+      whereClause.longitude = { gte: lng - lngDelta, lte: lng + lngDelta };
+    } else if (destinationId) {
+      whereClause.destinationId = destinationId;
+    }
+
+    const places = hasOrigin || destinationId
+      ? await prisma.place.findMany({
+          where: whereClause,
+          select: {
+            id: true,
+            name: true,
+            category: true,
+            destinationId: true,
+            latitude: true,
+            longitude: true,
+            address: true,
+            phone: true,
+            openingHours: true,
+            open24Hours: true,
+            priceForOne: true,
+            dietTags: true,
+            source: true,
+            verifiedAt: true,
+          },
+          take: 50,
+        })
+      : [];
+
+    for (const p of places) {
+      if (!isValidCoordPair(p.latitude, p.longitude)) continue;
+      const distKm = hasOrigin ? haversineKm(lat, lng, p.latitude, p.longitude) : null;
+      if (hasOrigin && distKm > radiusKm) continue;
+      if (query && !normalizeText(`${p.name} ${p.address || ''}`).includes(normalizeText(query))) {
+        continue;
+      }
+
+      const categoryLabel = String(p.category).charAt(0).toUpperCase() + String(p.category).slice(1);
+      candidates.push({
+        id: `place:${p.id}`,
+        source: 'travenic_place',
+        sourceId: p.id,
+        name: p.name,
+        typeLabel: categoryLabel,
+        category,
+        lat: p.latitude,
+        lng: p.longitude,
+        address: p.address || null,
+        phone: p.phone || null,
+        openingHours: p.openingHours || null,
+        open24Hours: Boolean(p.open24Hours),
+        price: p.priceForOne === 0 ? 'Free' : typeof p.priceForOne === 'number' ? `₹${p.priceForOne} for one` : null,
+        rating: 4.5,
+        dietTags: Array.isArray(p.dietTags) ? p.dietTags : [],
+        isSponsored: false,
+        canBook: false,
+        distanceKmRaw: distKm,
+      });
+    }
+  }
+
+  // 2. TravelSpot & Activity ONLY for `spot` and `activity` (NEVER for food, atm, fuel, toilet, pharmacy, hospital!)
+  if (category === 'spot' || category === 'activity') {
     const spotTypesMap = {
       spot: ['waterfall', 'viewpoint', 'cave', 'market', 'lake', 'village', 'museum', 'trek', 'temple', 'park'],
       activity: ['trek', 'waterfall', 'lake', 'cave', 'park', 'market'],
-      food: ['market'],
     };
 
-    const spots = await prisma.travelSpot.findMany({
-      where: {
-        latitude: { gte: lat - latDelta, lte: lat + latDelta },
-        longitude: { gte: lng - lngDelta, lte: lng + lngDelta },
-        type: { in: spotTypesMap[category] },
-      },
-      select: {
-        id: true,
-        name: true,
-        type: true,
-        latitude: true,
-        longitude: true,
-        openingTime: true,
-        closingTime: true,
-        closedDays: true,
-        entryFee: true,
-        reviewScore: true,
-        aiSummary: true,
-        tags: true,
-        destinationId: true,
-        activities: category === 'activity'
-          ? { where: { isBookable: true }, select: { id: true, name: true, price: true, durationMinutes: true }, take: 3 }
-          : false,
-      },
-      take: 40,
-    });
+    const spotWhere = {
+      type: { in: spotTypesMap[category] },
+      NOT: { AND: [{ latitude: 0 }, { longitude: 0 }] },
+    };
+    if (hasOrigin) {
+      spotWhere.latitude = { gte: lat - latDelta, lte: lat + latDelta };
+      spotWhere.longitude = { gte: lng - lngDelta, lte: lng + lngDelta };
+    } else if (destinationId) {
+      spotWhere.destinationId = destinationId;
+    }
+
+    const spots = hasOrigin || destinationId
+      ? await prisma.travelSpot.findMany({
+          where: spotWhere,
+          select: {
+            id: true,
+            name: true,
+            type: true,
+            latitude: true,
+            longitude: true,
+            openingTime: true,
+            closingTime: true,
+            openingHours: true,
+            open24Hours: true,
+            closedDays: true,
+            entryFee: true,
+            reviewScore: true,
+            tags: true,
+            destinationId: true,
+            activities: category === 'activity'
+              ? { where: { isBookable: true }, select: { id: true, name: true, price: true, durationMinutes: true }, take: 3 }
+              : false,
+          },
+          take: 40,
+        })
+      : [];
 
     for (const s of spots) {
-      if (Math.abs(s.latitude) < 0.01 && Math.abs(s.longitude) < 0.01) continue;
-      const distKm = haversineKm(lat, lng, s.latitude, s.longitude);
-      if (distKm > radiusKm) continue;
+      if (!isValidCoordPair(s.latitude, s.longitude)) continue;
+      const distKm = hasOrigin ? haversineKm(lat, lng, s.latitude, s.longitude) : null;
+      if (hasOrigin && distKm > radiusKm) continue;
 
       const tagsArr = Array.isArray(s.tags) ? s.tags.map((t) => String(t).toLowerCase()) : [];
-      if (category === 'food') {
-        const textBlob = `${s.name} ${s.aiSummary || ''} ${tagsArr.join(' ')}`.toLowerCase();
-        const isFoodSpot = /(food|cafe|eat|market|street|restaurant|dhaba|chai|tea|bazar|bazaar|cuisine)/.test(textBlob);
-        if (!isFoodSpot) continue;
-      }
 
       if (category === 'activity' && Array.isArray(s.activities) && s.activities.length > 0) {
         for (const act of s.activities) {
@@ -830,6 +1072,8 @@ async function searchTravenicDatabase({ category, query, lat, lng, radiusKm, des
             lng: s.longitude,
             openingTime: s.openingTime,
             closingTime: s.closingTime,
+            openingHours: s.openingHours || null,
+            open24Hours: Boolean(s.open24Hours),
             closedDays: s.closedDays,
             price: act.price ? `₹${Math.round(act.price)}` : 'Free',
             rating: s.reviewScore || 4.5,
@@ -844,7 +1088,7 @@ async function searchTravenicDatabase({ category, query, lat, lng, radiusKm, des
       const spotQueryMatch = query
         ? normalizeText(`${s.name} ${s.type} ${tagsArr.join(' ')}`).includes(normalizeText(query))
         : true;
-      if (query && category !== 'food' && !spotQueryMatch) {
+      if (query && !spotQueryMatch) {
         continue;
       }
 
@@ -860,6 +1104,8 @@ async function searchTravenicDatabase({ category, query, lat, lng, radiusKm, des
         lng: s.longitude,
         openingTime: s.openingTime,
         closingTime: s.closingTime,
+        openingHours: s.openingHours || null,
+        open24Hours: Boolean(s.open24Hours),
         closedDays: s.closedDays,
         price: s.entryFee > 0 ? `₹${s.entryFee}` : 'Free',
         rating: s.reviewScore || 4.5,
@@ -871,24 +1117,38 @@ async function searchTravenicDatabase({ category, query, lat, lng, radiusKm, des
     }
   }
 
-  // 2. ExclusiveListing (Paid Partner / Sponsored listings by destination)
+  // 3. ExclusiveListing (Verified Paid Partner / Sponsored listings; requires verifiedAt set)
   const exclusiveCategoryMap = {
     food: ['FOOD'],
     activity: ['EXPERIENCE', 'SHOPPING'],
     spot: ['EXPERIENCE', 'SHOPPING'],
   };
   const exCats = exclusiveCategoryMap[category];
-  if (exCats && destinationId) {
+  if (exCats && (hasOrigin || destinationId)) {
     const exclusives = await prisma.exclusiveListing.findMany({
       where: {
         isActive: true,
-        destinationId,
+        verifiedAt: { not: null },
         category: { in: exCats },
+        ...(destinationId
+          ? { destinationId }
+          : {
+              latitude: { gte: lat - latDelta, lte: lat + latDelta },
+              longitude: { gte: lng - lngDelta, lte: lng + lngDelta },
+            }),
       },
       orderBy: { displayOrder: 'asc' },
-      take: 5,
+      take: 10,
     });
     for (const ex of exclusives) {
+      const hasValidListingCoords = isValidCoordPair(ex.latitude, ex.longitude);
+      if (ex.latitude != null && ex.longitude != null && !hasValidListingCoords) {
+        continue; // Exclude explicit (0,0) records
+      }
+      if (hasOrigin && hasValidListingCoords) {
+        const distKm = haversineKm(lat, lng, ex.latitude, ex.longitude);
+        if (distKm > radiusKm) continue;
+      }
       if (query && !normalizeText(`${ex.name} ${ex.shortDescription}`).includes(normalizeText(query))) {
         continue;
       }
@@ -899,17 +1159,18 @@ async function searchTravenicDatabase({ category, query, lat, lng, radiusKm, des
         name: ex.name,
         typeLabel: `Travenic Partner · ${ex.category}`,
         category,
-        lat: null, // ExclusiveListing schema has destinationId & address rather than coordinates
-        lng: null,
+        lat: hasValidListingCoords ? ex.latitude : null,
+        lng: hasValidListingCoords ? ex.longitude : null,
         address: ex.address || null,
-        openingHours: null,
+        openingHours: ex.openingHours || null,
+        open24Hours: Boolean(ex.open24Hours),
         price: ex.price || null,
         rating: ex.rating || 4.6,
         phone: ex.phone || null,
         website: ex.bookingUrl || ex.website || null,
         isSponsored: true,
         badge: 'Sponsored',
-        distanceKmRaw: null,
+        distanceKmRaw: hasOrigin && hasValidListingCoords ? haversineKm(lat, lng, ex.latitude, ex.longitude) : null,
       });
     }
   }
@@ -953,10 +1214,24 @@ function deduplicatePlaces(places) {
 }
 
 function buildDirectionsUrl(place) {
-  if (typeof place.lat === 'number' && typeof place.lng === 'number') {
+  if (isValidCoordPair(place.lat, place.lng)) {
     return `https://www.openstreetmap.org/directions?to=${place.lat},${place.lng}`;
   }
-  return `https://www.openstreetmap.org/search?query=${encodeURIComponent(place.name)}`;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place.name)}`;
+}
+
+function buildOpenInMapsUrl({ category, anchor, anchorLabel, destinationName }) {
+  const catLabel = String(category || 'places').trim();
+  if (anchor !== 'current_location') {
+    const areaLabel =
+      (anchorLabel && anchorLabel !== 'your current location' ? anchorLabel : null) ||
+      destinationName ||
+      null;
+    if (areaLabel) {
+      return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${catLabel} in ${areaLabel}`)}`;
+    }
+  }
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${catLabel} near me`)}`;
 }
 
 function buildCardReason({ travelTimeText, openEval, minutesUntilNextStop, nextStopTitle, isSponsored, dietStatus, isHealthcare }) {
@@ -1072,14 +1347,11 @@ async function executeNearbySearch({
     explicitUserDiet = userRow?.dna?.preferences?.diet || userRow?.dna?.diet || null;
   }
 
-  // 4. Search DB + external provider across radius steps [2, 5, 15] km
+  // 4. Search ONLY Travenic verified database across radius steps [2, 5, 15] km (NO external places providers)
   const radiusSteps = VTM_LIVE_CONFIG.searchRadiusStepsKm || [2, 5, 15];
-  const provider = placesProvider || createPlacesProvider();
   const limitPerPage = VTM_LIVE_CONFIG.resultsPerAnswer || 3;
   const maxPriceNum = typeof max_price === 'number' && Number.isFinite(max_price) ? max_price : null;
 
-  let externalCapReached = false;
-  let providerFailed = false;
   let searchedRadiusKm = radiusSteps[0];
   let widenedFromKm = null;
   let survivingCandidates = [];
@@ -1097,50 +1369,14 @@ async function executeNearbySearch({
       destinationId: resolvedAnchor.destinationId || null,
     });
 
-    let externalPlaces = [];
-    let shouldCallExternal = dbPlaces.filter((p) => typeof p.lat === 'number').length < limitPerPage;
-    if (['food', 'atm', 'fuel', 'toilet', 'pharmacy', 'hospital'].includes(cleanCategory)) {
-      shouldCallExternal = true;
-    }
+    const deduped = deduplicatePlaces(dbPlaces);
 
-    if (shouldCallExternal) {
-      const usedToday = await getExternalCallsUsedToday();
-      if (usedToday >= VTM_LIVE_CONFIG.externalPlacesDailyLimit) {
-        externalCapReached = true;
-      } else {
-        await trackEvent({
-          userId: userId || null,
-          tripId: ctx?.trip?.id || null,
-          eventType: 'external_places_api_call',
-          metadata: { provider: provider.name, category: cleanCategory, radiusKm },
-        });
-        try {
-          const extRes = await provider.searchNearby({
-            category: cleanCategory,
-            query,
-            lat: resolvedAnchor.lat,
-            lng: resolvedAnchor.lng,
-            radiusMeters: radiusKm * 1000,
-            limit: 20,
-          });
-          externalPlaces = (Array.isArray(extRes?.places) ? extRes.places : []).map((ext, idx) => ({
-            ...ext,
-            id: ext.id || ext.externalId || `ext:${cleanCategory}:${radiusKm}:${idx}`,
-          }));
-        } catch (err) {
-          providerFailed = true;
-          logger.warn(`Places provider error: ${sanitizeErrorMessage(err)}`);
-        }
-      }
-    }
-
-    const merged = deduplicatePlaces([...dbPlaces, ...externalPlaces]);
-
-    // Filter merged results according to spec rules
+    // Filter results according to spec rules
     const filtered = [];
-    for (const item of merged) {
+    for (const item of deduped) {
       const openEval = evaluatePlaceOpeningStatus({
         openingHours: item.openingHours || null,
+        open24Hours: Boolean(item.open24Hours),
         openingTime: item.openingTime || null,
         closingTime: item.closingTime || null,
         closedDays: item.closedDays || null,
@@ -1168,52 +1404,48 @@ async function executeNearbySearch({
       filtered.push(item);
     }
 
-    // If open_now excluded everything, allow UNKNOWN ("Call to confirm") rather than missing urgent places
     if (filtered.length > 0) {
       survivingCandidates = filtered;
       if (i > 0) widenedFromKm = radiusSteps[0];
       break;
     }
 
-    // Do not keep wasting external quota on wider rings if cap hit or provider down on step 0 unless DB has items
-    if (providerFailed && dbPlaces.length === 0 && i === 0) {
-      // Try one more only if not network failure, or stop cleanly when external provider failed
+    if (!isValidCoordPair(resolvedAnchor.lat, resolvedAnchor.lng)) {
       break;
     }
   }
 
-  // 5. Compute travel times using ONE uncached OSRM Table request
+  // 5. Compute travel times using ONE uncached OSRM Table request (fallback = straight-line distance marked "approx")
   const coordCandidates = survivingCandidates
     .map((c, idx) => ({
       cand: c,
-      key: c.id || c.externalId || `cand:${idx}`,
+      key: c.id || `cand:${idx}`,
     }))
-    .filter(({ cand }) => typeof cand.lat === 'number' && typeof cand.lng === 'number')
+    .filter(({ cand }) => isValidCoordPair(cand.lat, cand.lng))
     .map(({ cand, key }) => {
       cand.id = key;
       return { key, lat: cand.lat, lng: cand.lng };
     });
 
-  const tableOut = await routingTableFn(
-    { lat: resolvedAnchor.lat, lng: resolvedAnchor.lng },
-    coordCandidates
-  );
+  const tableOut = isValidCoordPair(resolvedAnchor.lat, resolvedAnchor.lng)
+    ? await routingTableFn({ lat: resolvedAnchor.lat, lng: resolvedAnchor.lng }, coordCandidates)
+    : { results: new Map(), provider: 'none', osrmUsed: false };
 
   const enriched = survivingCandidates.map((c) => {
     const rt = tableOut.results?.get(c.id);
-    const travelTimeMinutes = rt ? rt.travelTimeMinutes : null;
+    const travelTimeMinutes = rt && rt.travelMode === 'driving' ? rt.travelTimeMinutes : null;
     const distanceKm = rt
       ? rt.distanceKm
-      : typeof c.lat === 'number' && typeof c.lng === 'number'
+      : isValidCoordPair(resolvedAnchor.lat, resolvedAnchor.lng) && isValidCoordPair(c.lat, c.lng)
         ? Math.round(haversineKm(resolvedAnchor.lat, resolvedAnchor.lng, c.lat, c.lng) * 10) / 10
         : null;
-    const travelMode = rt?.travelMode || (distanceKm != null ? 'estimated_drive' : null);
+    const travelMode = rt?.travelMode || (distanceKm != null ? 'approx' : null);
 
     let travelTimeText = 'Near city center';
-    if (travelTimeMinutes != null && distanceKm != null) {
-      travelTimeText = travelMode === 'estimated_drive'
-        ? `~${travelTimeMinutes} min drive (est.) · ${distanceKm} km`
-        : `${travelTimeMinutes} min drive · ${distanceKm} km`;
+    if (travelMode === 'driving' && travelTimeMinutes != null && distanceKm != null) {
+      travelTimeText = `${travelTimeMinutes} min drive · ${distanceKm} km`;
+    } else if (distanceKm != null) {
+      travelTimeText = `${distanceKm} km (approx)`;
     } else if (c.address) {
       travelTimeText = c.address;
     }
@@ -1221,12 +1453,13 @@ async function executeNearbySearch({
     // Ranking score
     let score = 0;
     if (isHealthcare) {
-      score = -(travelTimeMinutes ?? (distanceKm != null ? distanceKm * 3 : 999));
+      score = -(travelTimeMinutes ?? (distanceKm != null ? distanceKm * 2.5 : 999));
     } else {
       const openWeight = c.openEval.status === 'OPEN' ? 100 : c.openEval.status === 'UNKNOWN' ? 40 : -100;
       const sponsoredWeight = c.isSponsored ? 25 : 0;
       const ratingWeight = (c.rating || 4.2) * 5;
-      const timePenalty = (travelTimeMinutes ?? 10) * 1.8;
+      const fallbackDistMins = distanceKm != null ? distanceKm * 2.5 : 10;
+      const timePenalty = (travelTimeMinutes ?? fallbackDistMins) * 1.8;
       let fitWeight = 0;
       if (typeof resolvedAnchor.minutesUntilNextStop === 'number' && travelTimeMinutes != null) {
         if (travelTimeMinutes * 2 + 30 <= resolvedAnchor.minutesUntilNextStop) {
@@ -1258,8 +1491,8 @@ async function executeNearbySearch({
       phone: c.phone || null,
       website: c.website || null,
       directionsUrl: buildDirectionsUrl(c),
-      lat: typeof c.lat === 'number' ? c.lat : null,
-      lng: typeof c.lng === 'number' ? c.lng : null,
+      lat: isValidCoordPair(c.lat, c.lng) ? c.lat : null,
+      lng: isValidCoordPair(c.lat, c.lng) ? c.lng : null,
       reason: buildCardReason({
         travelTimeText,
         openEval: c.openEval,
@@ -1277,7 +1510,9 @@ async function executeNearbySearch({
 
   enriched.sort((a, b) => {
     if (isHealthcare) {
-      return (a.travelTimeMinutes ?? 9999) - (b.travelTimeMinutes ?? 9999);
+      const aRank = a.travelTimeMinutes ?? (a.distanceKm != null ? a.distanceKm * 2.5 : 9999);
+      const bRank = b.travelTimeMinutes ?? (b.distanceKm != null ? b.distanceKm * 2.5 : 9999);
+      return aRank - bRank;
     }
     return b._score - a._score;
   });
@@ -1288,59 +1523,68 @@ async function executeNearbySearch({
   const hasMore = startIdx + pagedCards.length < cleanAll.length;
   const noResults = pagedCards.length === 0;
 
-  // 6. Track coordinate-free analytics
-  if (offset === 0 && userId) {
-    await trackEvent({
-      userId,
-      tripId: ctx?.trip?.id || null,
-      eventType: 'nearby_search_executed',
-      metadata: {
-        category: cleanCategory,
-        anchor: resolvedAnchor.anchor,
-        chatSource,
-        resultCount: pagedCards.length,
-        searchedRadiusKm,
-        widened: Boolean(widenedFromKm),
-        externalCapReached,
-        providerFailed,
-      },
-    });
-    if (noResults) {
+  const openInMapsUrl = buildOpenInMapsUrl({
+    category: cleanCategory,
+    anchor: resolvedAnchor.anchor,
+    anchorLabel: resolvedAnchor.label,
+    destinationName: resolvedAnchor.destinationName,
+  });
+  const emergencyNumber = cleanCategory === 'hospital' ? (VTM_LIVE_CONFIG.emergencyHospitalNumber || '112') : null;
+  const emergencyMessage = emergencyNumber
+    ? `Emergency: Call ${emergencyNumber} immediately for ambulance or emergency medical assistance.`
+    : null;
+
+  // 6. Track coordinate-free analytics (no-result searches saved as category + destination ONLY, no coordinates)
+  if (offset === 0) {
+    if (userId) {
       await trackEvent({
         userId,
         tripId: ctx?.trip?.id || null,
+        eventType: 'nearby_search_executed',
+        metadata: {
+          category: cleanCategory,
+          anchor: resolvedAnchor.anchor,
+          chatSource,
+          resultCount: pagedCards.length,
+          searchedRadiusKm,
+          widened: Boolean(widenedFromKm),
+          osrmUsed: Boolean(tableOut.osrmUsed),
+        },
+      });
+    }
+    if (noResults) {
+      await trackEvent({
+        userId: userId || null,
+        tripId: ctx?.trip?.id || null,
         eventType: 'nearby_search_no_results',
-        metadata: { category: cleanCategory, anchor: resolvedAnchor.anchor, searchedRadiusKm },
+        metadata: {
+          category: cleanCategory,
+          destinationId: resolvedAnchor.destinationId || null,
+          destinationName: resolvedAnchor.destinationName || 'Unknown',
+        },
       });
     }
   }
 
-  // 7. Build deterministic summary fallback for offline / AI failure / direct rendering
+  // 7. Build deterministic verified summary (zero AI fill-in on no-results; 112 always on hospitals)
   const notices = [];
-  if (externalCapReached) {
-    notices.push('Daily external places cap reached — showing Travenic database results only, so results may be limited.');
-  }
-  if (providerFailed && pagedCards.length === 0) {
-    notices.push('External places lookup is temporarily unavailable and nothing matched in our database nearby.');
-  } else if (providerFailed) {
-    notices.push('External places service was unavailable, showing verified Travenic database results.');
-  }
-  if (widenedFromKm) {
+  if (widenedFromKm && !noResults) {
     notices.push(`Nothing matched within ${widenedFromKm} km, so I widened the search to ${searchedRadiusKm} km.`);
   }
 
   let fallbackSummary;
   if (noResults) {
-    fallbackSummary =
-      notices.length > 0
-        ? notices.join(' ')
-        : `No ${cleanCategory} places were found within ${searchedRadiusKm} km of ${resolvedAnchor.label}. Try another area or broader category.`;
+    fallbackSummary = `I don't have a verified place for this nearby yet. Use the "Open in Maps" link below to search for ${cleanCategory}${resolvedAnchor.destinationName ? ` in ${resolvedAnchor.destinationName}` : ''}.`;
   } else {
     const gapNote =
       !isHealthcare && typeof resolvedAnchor.minutesUntilNextStop === 'number' && resolvedAnchor.minutesUntilNextStop > 0 && resolvedAnchor.nextStopTitle
         ? ` You have about ${resolvedAnchor.minutesUntilNextStop} minutes before ${resolvedAnchor.nextStopTitle}.`
         : '';
-    fallbackSummary = `${notices.length ? `${notices.join(' ')} ` : ''}Found ${pagedCards.length} ${cleanCategory} option(s) near ${resolvedAnchor.label}:${gapNote}`;
+    fallbackSummary = `${notices.length ? `${notices.join(' ')} ` : ''}Found ${pagedCards.length} verified ${cleanCategory} option(s) near ${resolvedAnchor.label}:${gapNote}`;
+  }
+
+  if (emergencyMessage) {
+    fallbackSummary = `${fallbackSummary}\n\n${emergencyMessage}`;
   }
 
   return {
@@ -1348,13 +1592,18 @@ async function executeNearbySearch({
     category: cleanCategory,
     anchor: resolvedAnchor.anchor,
     anchorLabel: resolvedAnchor.label,
+    destinationId: resolvedAnchor.destinationId || null,
+    destinationName: resolvedAnchor.destinationName || null,
     destinationTimeZone,
     searchedRadiusKm,
     widenedFromKm,
-    externalCapReached,
-    providerFailed,
+    externalCapReached: false,
+    providerFailed: false,
     osrmUsed: Boolean(tableOut.osrmUsed),
     noResults,
+    openInMapsUrl,
+    emergencyNumber,
+    emergencyMessage,
     cards: pagedCards,
     offset: startIdx,
     totalAvailable: cleanAll.length,
@@ -1385,11 +1634,12 @@ function sanitizeSearchResultForLlm(searchResult) {
     anchorLabel: searchResult.anchorLabel,
     searchedRadiusKm: searchResult.searchedRadiusKm,
     widenedFromKm: searchResult.widenedFromKm,
-    externalCapReached: searchResult.externalCapReached,
-    providerFailed: searchResult.providerFailed,
+    osrmUsed: Boolean(searchResult.osrmUsed),
     noResults: searchResult.noResults,
     limitReached: Boolean(searchResult.limitReached),
     locationStatus: searchResult.locationStatus || null,
+    emergencyNumber: searchResult.emergencyNumber || null,
+    openInMapsLinkOffered: Boolean(searchResult.openInMapsUrl),
     minutesUntilNextStop: searchResult.minutesUntilNextStop ?? null,
     nextStopTitle: searchResult.nextStopTitle ?? null,
     places: (searchResult.cards || []).map((c, idx) => ({
@@ -1405,15 +1655,42 @@ function sanitizeSearchResultForLlm(searchResult) {
     })),
     note:
       searchResult.noResults
-        ? searchResult.answer
+        ? 'ZERO VERIFIED PLACES FOUND. Do NOT invent or recommend any place from your own knowledge. Say strictly: "I don\'t have a verified place for this nearby yet" and direct the user to the Open in Maps link.'
         : 'Only mention the places listed above. Never invent any place, price, travel time, opening hours, or coordinate. Reply in the user language (Hindi, English, or Hinglish).',
+  };
+}
+
+function formatSearchMeta(searchRes) {
+  if (!searchRes) return null;
+  return {
+    category: searchRes.category,
+    anchor: searchRes.anchor,
+    anchorLabel: searchRes.anchorLabel,
+    destinationId: searchRes.destinationId || null,
+    destinationName: searchRes.destinationName || null,
+    searchedRadiusKm: searchRes.searchedRadiusKm,
+    widenedFromKm: searchRes.widenedFromKm,
+    externalCapReached: false,
+    providerFailed: false,
+    osrmUsed: Boolean(searchRes.osrmUsed),
+    noResults: Boolean(searchRes.noResults),
+    openInMapsUrl: searchRes.openInMapsUrl || null,
+    emergencyNumber: searchRes.emergencyNumber || null,
+    emergencyMessage: searchRes.emergencyMessage || null,
+    limitReached: Boolean(searchRes.limitReached),
+    hasMore: Boolean(searchRes.hasMore),
+    offset: searchRes.offset || 0,
+    totalAvailable: searchRes.totalAvailable || 0,
+    searchParams: searchRes.searchParams,
+    attribution: searchRes.attribution,
   };
 }
 
 /**
  * Shared AI-backed + deterministic-fallback nearby chat pipeline used by BOTH VTM and Kora.
  * - Tries Groq tool-calling with `search_nearby` (so AI understands Hindi/English/Hinglish and words the reply)
- * - Falls back cleanly to deterministic parser + executeNearbySearch when Groq fails or skips tool
+ * - Strictly prevents AI hallucination when 0 verified results exist
+ * - Always preserves emergency 112 on hospital queries
  */
 async function runSharedNearbyChat({
   message,
@@ -1458,7 +1735,7 @@ async function runSharedNearbyChat({
     placesProvider,
     routingTableFn,
     geocodeFn,
-    skipQuotaCheck: true, // already checked above cleanly
+    skipQuotaCheck: true,
   };
 
   let aiAnswer = null;
@@ -1475,8 +1752,9 @@ RULES:
 - NEVER supply coordinates; only pass category, query, anchor (current_location | hotel | next_stop | named_place), place_name, open_now, max_price.
 - If the user says "in Shillong" / "Jaipur mein" / "near Police Bazar", set anchor="named_place" and place_name="<place>".
 - After receiving tool results, ONLY mention places returned by the tool. Never invent a place, price, time, or coordinate.
+- If noResults is true, DO NOT suggest any place names from memory; use "I don't have a verified place for this nearby yet" and point to Open in Maps.
+- If emergencyNumber is 112 (hospital), always include 112 in your reply.
 - If hours say "Call to confirm", mention calling to confirm. If a listing is "Sponsored", mention it cleanly.
-- If no results were found or location is missing/stale or limit reached, explain clearly in the user's language (Hindi, English, or Hinglish).
 - Reply briefly (2-4 sentences) in the SAME language the user wrote in (Hindi, English, or Hinglish). Do NOT use markdown tables.`;
 
       const msgs = [
@@ -1532,44 +1810,40 @@ RULES:
     };
   }
 
+  // Strict server guard: when no verified DB places exist, never allow AI prose to fill the gap
+  let finalAnswer = searchRes.noResults ? searchRes.answer : (aiAnswer || searchRes.answer);
+  if (searchRes.emergencyNumber && !String(finalAnswer).includes(searchRes.emergencyNumber)) {
+    finalAnswer = `${finalAnswer}\n\n${searchRes.emergencyMessage}`;
+  }
+
   return {
     ok: true,
-    answer: aiAnswer || searchRes.answer,
+    answer: finalAnswer,
     source: `${chatSource}_nearby`,
     cards: searchRes.cards || [],
     needsLocationAction: Boolean(searchRes.needsLocationAction),
     locationStatus: searchRes.locationStatus || null,
-    searchMeta: {
-      category: searchRes.category,
-      anchor: searchRes.anchor,
-      anchorLabel: searchRes.anchorLabel,
-      searchedRadiusKm: searchRes.searchedRadiusKm,
-      widenedFromKm: searchRes.widenedFromKm,
-      externalCapReached: searchRes.externalCapReached,
-      providerFailed: searchRes.providerFailed,
-      osrmUsed: searchRes.osrmUsed,
-      noResults: searchRes.noResults,
-      limitReached: Boolean(searchRes.limitReached),
-      hasMore: Boolean(searchRes.hasMore),
-      offset: searchRes.offset || 0,
-      totalAvailable: searchRes.totalAvailable || 0,
-      searchParams: searchRes.searchParams,
-      attribution: searchRes.attribution,
-    },
+    searchMeta: formatSearchMeta(searchRes),
   };
 }
 
 module.exports = {
   VALID_CATEGORIES,
+  PLACE_TABLE_CATEGORIES,
   VALID_ANCHORS,
+  isValidCoordPair,
+  computeMedianCoords,
   shouldHandleAsNearbySearch,
   parseNearbyIntentDeterministic,
   checkFreeNearbyQuota,
   getExternalCallsUsedToday,
+  inferDestinationFromCoords,
   geocodePlaceName,
   resolveSearchAnchor,
   evaluateDietStatus,
   deduplicatePlaces,
+  buildOpenInMapsUrl,
+  formatSearchMeta,
   searchTravenicDatabase,
   executeNearbySearch,
   sanitizeSearchResultForLlm,

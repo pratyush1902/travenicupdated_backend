@@ -1,12 +1,21 @@
 const prisma = require('../config/database');
 const logger = require('../utils/logger');
+const { syncExpiredTrips } = require('../utils/tripLifecycle');
 const {
   createDestinationSchema,
   createTravelSpotSchema,
   createActivitySchema,
 } = require('../utils/validators');
 
-const { recalculateTravelerDNA } = require('../services/dna.service');
+// GET /admin/destinations
+async function getDestinations(req, res, next) {
+  try {
+    const dests = await prisma.destination.findMany({
+      orderBy: { name: 'asc' }
+    });
+    res.json(dests);
+  } catch (error) { next(error); }
+}
 
 // POST /admin/destinations
 async function createDestination(req, res) {
@@ -59,14 +68,14 @@ async function createTravelSpot(req, res) {
 
     const { closedDays, tags, suitableFor, galleryUrls, ...rest } = parsed.data;
 
-    const spot = await prisma.travelSpot.create({ 
+    const spot = await prisma.travelSpot.create({
       data: {
         ...rest,
         closedDays: closedDays || [],
         tags: tags || [],
         suitableFor: suitableFor || [],
         galleryUrls: galleryUrls || [],
-      } 
+      }
     });
 
     logger.info(`Admin created travel spot: ${spot.name}`);
@@ -179,9 +188,16 @@ async function getAdminPayments(req, res) {
 async function updateDestination(req, res) {
   try {
     const { id } = req.params;
+    // Whitelist fields (admin form sends imageUrl — map to heroImage)
+    const { name, description, stateId, type, avgDays, priorityScore, budgetInfo, checklistInfo, hubInfo } = req.body;
+    const heroImage = req.body.heroImage ?? req.body.imageUrl;
+    const data = Object.fromEntries(
+      Object.entries({ name, description, stateId, type, avgDays, priorityScore, budgetInfo, checklistInfo, hubInfo, heroImage })
+        .filter(([, v]) => v !== undefined)
+    );
     const destination = await prisma.destination.update({
       where: { id },
-      data: req.body,
+      data,
     });
     return res.status(200).json({ message: 'Destination updated.', destination });
   } catch (error) {
@@ -304,6 +320,8 @@ async function getAdminActivities(req, res) {
 // GET /admin/trips
 async function getAdminTrips(req, res) {
   try {
+    await syncExpiredTrips();
+
     const trips = await prisma.trip.findMany({
       include: {
         user: {
@@ -363,69 +381,263 @@ async function updateAdminCredentials(req, res) {
   }
 }
 
-// GET /admin/ai-logs
-async function getAdminAILogs(req, res) {
-  try {
-    const logs = await prisma.aIGenerationLog.findMany({
-      orderBy: { createdAt: 'desc' },
-      take: 100
-    });
-    return res.status(200).json({ count: logs.length, logs });
-  } catch (error) {
-    logger.error('getAdminAILogs error:', error);
-    return res.status(500).json({ error: 'Internal server error.' });
-  }
-}
 
-// GET /admin/users/:id/dna
-async function getUserDNA(req, res) {
+const travelerDnaService = require('../services/travelerDna.service');
+
+const getUserDNA = async (req, res, next) => {
   try {
     const { id } = req.params;
     const { recalculate } = req.query;
 
-    const user = await prisma.user.findUnique({
-      where: { id },
-      select: { dna: true }
+    if (recalculate === 'true') {
+      const submission = await prisma.dNAQuizSubmission.findFirst({
+        where: { userId: id },
+        orderBy: { createdAt: 'desc' }
+      });
+      if (!submission) {
+        return res.status(404).json({ message: 'No quiz submissions found.' });
+      }
+      const newProfile = await travelerDnaService.calculateProfile(id, submission.quizVersionId, submission.answers);
+      return res.json({ dna: newProfile });
+    }
+
+    const profile = await prisma.travelerDNAProfile.findFirst({
+      where: { userId: id, isCurrent: true }
     });
 
-    if (!user) {
-      return res.status(404).json({ error: 'User not found.' });
+    if (!profile) {
+      return res.status(404).json({ message: 'No Traveler DNA found for this user.' });
     }
 
-    // Check if DNA has already been calculated and contains data.
-    // If not, or if recalculation is explicitly requested, generate it.
-    let dnaData = user.dna;
-    if (!dnaData || Object.keys(dnaData).length === 0 || recalculate === 'true') {
-      dnaData = await recalculateTravelerDNA(id);
-    }
-
-    return res.status(200).json({ dna: dnaData });
+    res.json({ dna: profile });
   } catch (error) {
-    logger.error('getUserDNA error:', error);
-    return res.status(500).json({ error: 'Internal server error.' });
+    next(error);
   }
-}
+};
 
-// POST /admin/users/:id/dna/recalculate
-async function recalculateUserDNA(req, res) {
+const recalculateUserDNA = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const dnaData = await recalculateTravelerDNA(id);
-    return res.status(200).json({ message: 'DNA recalculated successfully.', dna: dnaData });
+    const submission = await prisma.dNAQuizSubmission.findFirst({
+      where: { userId: id },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    if (!submission) {
+      return res.status(404).json({ message: 'No quiz submissions found for this user.' });
+    }
+
+    const newProfile = await travelerDnaService.calculateProfile(id, submission.quizVersionId, submission.answers);
+    res.json({ dna: newProfile });
   } catch (error) {
-    logger.error('recalculateUserDNA error:', error);
+    next(error);
+  }
+};
+
+
+const getExclusiveListings = async (req, res, next) => {
+  try {
+    const listings = await prisma.exclusiveListing.findMany({
+      include: { destinations: { select: { name: true } } },
+      orderBy: { displayOrder: 'asc' }
+    });
+    const mapped = listings.map(l => ({ ...l, destination: l.destinations }));
+    res.json(mapped);
+  } catch (error) { next(error); }
+};
+
+const { extractWeeklyHoursFromInput, isValidCoordPair } = require('../utils/placesCsv');
+
+function sanitizeExclusivePayload(body = {}) {
+  const data = { ...body };
+  delete data.destination;
+  delete data.destinations;
+
+  if (body.latitude !== undefined || body.longitude !== undefined) {
+    const rawLat = body.latitude === '' || body.latitude === null ? null : Number.parseFloat(body.latitude);
+    const rawLng = body.longitude === '' || body.longitude === null ? null : Number.parseFloat(body.longitude);
+    if ((rawLat === null) !== (rawLng === null)) {
+      return { error: 'Both latitude and longitude must be provided together (or both cleared).' };
+    }
+    if (rawLat !== null && !isValidCoordPair(rawLat, rawLng)) {
+      return { error: 'Invalid or (0,0) coordinates on exclusive listing.' };
+    }
+    data.latitude = rawLat;
+    data.longitude = rawLng;
+  }
+
+  if (body.openingHours !== undefined || ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].some((d) => body[d] !== undefined)) {
+    const hoursRes = extractWeeklyHoursFromInput(body);
+    if (hoursRes.error) return { error: hoursRes.error };
+    data.openingHours = hoursRes.openingHours;
+  }
+  for (const d of ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']) {
+    delete data[d];
+  }
+
+  if (body.open24Hours !== undefined) {
+    data.open24Hours = Boolean(body.open24Hours);
+  }
+  if (body.markVerifiedNow) {
+    data.verifiedAt = new Date();
+  } else if (body.verifiedAt !== undefined) {
+    if (!body.verifiedAt) {
+      data.verifiedAt = null;
+    } else {
+      const d = new Date(body.verifiedAt);
+      if (Number.isNaN(d.getTime())) return { error: 'Invalid verifiedAt date.' };
+      data.verifiedAt = d;
+    }
+  }
+  delete data.markVerifiedNow;
+  data.updatedAt = new Date();
+  return { data };
+}
+
+const verifyExclusiveListing = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const listing = await prisma.exclusiveListing.update({
+      where: { id },
+      data: { verifiedAt: new Date(), updatedAt: new Date() },
+    });
+    res.json(listing);
+  } catch (error) { next(error); }
+};
+
+const createExclusiveListing = async (req, res, next) => {
+  try {
+    const parsed = sanitizeExclusivePayload(req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const data = parsed.data;
+    if (!data.id) data.id = require('crypto').randomUUID();
+    const listing = await prisma.exclusiveListing.create({ data });
+    res.status(201).json(listing);
+  } catch (error) { next(error); }
+};
+
+const updateExclusiveListing = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const parsed = sanitizeExclusivePayload(req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const data = parsed.data;
+    delete data.id; // Prevent updating the ID field
+    const listing = await prisma.exclusiveListing.update({ where: { id }, data });
+    res.json(listing);
+  } catch (error) { next(error); }
+};
+
+const deleteExclusiveListing = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    await prisma.exclusiveListing.delete({ where: { id } });
+    res.json({ message: 'Deleted' });
+  } catch (error) { next(error); }
+};
+
+// ─── AI Telemetry ────────────────────────────────────────────────────
+
+async function getAILogs(req, res) {
+  try {
+    const limit = Math.min(parseInt(req.query.limit) || 200, 1000);
+    const logs = await prisma.aIGenerationLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+    return res.status(200).json({ count: logs.length, logs });
+  } catch (error) {
+    logger.error('getAILogs error:', error);
     return res.status(500).json({ error: 'Internal server error.' });
   }
 }
 
-module.exports = { 
-  createDestination, 
+function percentile(sortedValues, p) {
+  if (sortedValues.length === 0) return 0;
+  const idx = Math.min(sortedValues.length - 1, Math.ceil((p / 100) * sortedValues.length) - 1);
+  return sortedValues[Math.max(0, idx)];
+}
+
+async function getAIMetrics(req, res) {
+  try {
+    const days = Math.min(parseInt(req.query.days) || 7, 90);
+    const since = new Date(Date.now() - days * 86400000);
+
+    const logs = await prisma.aIGenerationLog.findMany({
+      where: { createdAt: { gte: since } },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const total = logs.length;
+    const failures = logs.filter(l => !l.success);
+    const latencies = logs.filter(l => l.success && l.latencyMs > 0).map(l => l.latencyMs).sort((a, b) => a - b);
+
+    // Daily time series
+    const dailyMap = {};
+    for (const log of logs) {
+      const date = log.createdAt.toISOString().slice(0, 10);
+      if (!dailyMap[date]) dailyMap[date] = { date, total: 0, failures: 0, cacheHits: 0, tokens: 0 };
+      dailyMap[date].total += 1;
+      if (!log.success) dailyMap[date].failures += 1;
+      if (log.cacheHit) dailyMap[date].cacheHits += 1;
+      dailyMap[date].tokens += (log.promptTokens || 0) + (log.outputTokens || 0);
+    }
+
+    // Per-model breakdown
+    const modelMap = {};
+    for (const log of logs) {
+      if (!modelMap[log.model]) modelMap[log.model] = { model: log.model, total: 0, failures: 0, avgLatencyMs: 0 };
+      modelMap[log.model].total += 1;
+      if (!log.success) modelMap[log.model].failures += 1;
+      modelMap[log.model].avgLatencyMs += log.latencyMs || 0;
+    }
+    for (const m of Object.values(modelMap)) {
+      m.avgLatencyMs = m.total > 0 ? Math.round(m.avgLatencyMs / m.total) : 0;
+    }
+
+    return res.status(200).json({
+      periodDays: days,
+      summary: {
+        total,
+        successRate: total > 0 ? Math.round(((total - failures.length) / total) * 1000) / 10 : 100,
+        cacheHitRate: total > 0 ? Math.round((logs.filter(l => l.cacheHit).length / total) * 1000) / 10 : 0,
+        fallbackRate: total > 0 ? Math.round((logs.filter(l => l.fallbackUsed).length / total) * 1000) / 10 : 0,
+        avgLatencyMs: latencies.length ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : 0,
+        p95LatencyMs: percentile(latencies, 95),
+        totalPromptTokens: logs.reduce((s, l) => s + (l.promptTokens || 0), 0),
+        totalOutputTokens: logs.reduce((s, l) => s + (l.outputTokens || 0), 0),
+      },
+      daily: Object.values(dailyMap),
+      byModel: Object.values(modelMap),
+      recentFailures: failures.slice(-10).reverse().map(f => ({
+        id: f.id,
+        model: f.model,
+        errorMessage: f.errorMessage,
+        createdAt: f.createdAt,
+      })),
+    });
+  } catch (error) {
+    logger.error('getAIMetrics error:', error);
+    return res.status(500).json({ error: 'Internal server error.' });
+  }
+}
+
+module.exports = {
+  getDestinations,
+  getExclusiveListings,
+  createExclusiveListing,
+  updateExclusiveListing,
+  verifyExclusiveListing,
+  deleteExclusiveListing,
+  getUserDNA,
+  recalculateUserDNA,
+  createDestination,
   updateDestination,
   deleteDestination,
-  createTravelSpot, 
+  createTravelSpot,
   updateTravelSpot,
   deleteTravelSpot,
-  createActivity, 
+  createActivity,
   updateActivity,
   deleteActivity,
   getAdminUsers,
@@ -436,8 +648,6 @@ module.exports = {
   getAdminPayments,
   getZones,
   updateAdminCredentials,
-  getAdminAILogs,
-  getUserDNA,
-  recalculateUserDNA
+  getAILogs,
+  getAIMetrics
 };
-

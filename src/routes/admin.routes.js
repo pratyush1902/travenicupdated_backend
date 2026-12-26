@@ -3,6 +3,8 @@ const router = express.Router();
 const authMiddleware = require('../middleware/auth.middleware');
 const adminMiddleware = require('../middleware/admin.middleware');
 const {
+  getDestinations,
+  updateAdminCredentials,
   createDestination,
   updateDestination,
   deleteDestination,
@@ -14,23 +16,41 @@ const {
   deleteActivity,
   getAdminUsers,
   updateUser,
+  getUserDNA,
+  recalculateUserDNA,
   getAdminTravelSpots,
   getAdminActivities,
   getAdminTrips,
   getAdminPayments,
   getZones,
-  updateAdminCredentials,
-  getAdminAILogs,
-  getUserDNA,
-  recalculateUserDNA
+  getExclusiveListings,
+  createExclusiveListing,
+  updateExclusiveListing,
+  verifyExclusiveListing,
+  deleteExclusiveListing,
+  getAILogs,
+  getAIMetrics
 } = require('../controllers/admin.controller');
 const {
   getAdminCircuits,
   createCircuit,
   updateCircuit,
   deleteCircuit,
-  duplicateCircuit
-} = require('../controllers/admin.circuit.controller');
+  duplicateCircuit,
+} = require('../controllers/circuit.controller');
+const {
+  getAdminPlaces,
+  checkDuplicatePlace,
+  createAdminPlace,
+  updateAdminPlace,
+  verifyAdminPlace,
+  deleteAdminPlace,
+  getPlaceCsvTemplate,
+  importPlacesCsv,
+  getPlaceDemandGaps,
+  exportSpotsAuditCsv,
+  importSpotsAuditCsv,
+} = require('../controllers/adminPlaces.controller');
 
 // All admin routes require auth + admin role
 router.use(authMiddleware, adminMiddleware);
@@ -42,15 +62,29 @@ router.patch('/update-credentials', updateAdminCredentials);
 router.get('/zones/:destinationId', getZones);
 
 // Destinations
+router.get('/destinations', getDestinations);
 router.post('/destinations', createDestination);
 router.patch('/destinations/:id', updateDestination);
 router.delete('/destinations/:id', deleteDestination);
 
 // Travel Spots
 router.get('/travel-spots', getAdminTravelSpots);
+router.get('/spots/export-audit-csv', exportSpotsAuditCsv);
+router.post('/spots/import-csv', importSpotsAuditCsv);
 router.post('/travel-spots', createTravelSpot);
 router.patch('/travel-spots/:id', updateTravelSpot);
 router.delete('/travel-spots/:id', deleteTravelSpot);
+
+// Verified Places (food, atm, fuel, toilet, pharmacy, hospital)
+router.get('/places/csv-template', getPlaceCsvTemplate);
+router.get('/places/demand-gaps', getPlaceDemandGaps);
+router.post('/places/check-duplicate', checkDuplicatePlace);
+router.post('/places/import-csv', importPlacesCsv);
+router.get('/places', getAdminPlaces);
+router.post('/places', createAdminPlace);
+router.patch('/places/:id', updateAdminPlace);
+router.post('/places/:id/verify', verifyAdminPlace);
+router.delete('/places/:id', deleteAdminPlace);
 
 // Activities
 router.get('/activities', getAdminActivities);
@@ -70,10 +104,18 @@ router.patch('/users/:id', updateUser);
 router.get('/users/:id/dna', getUserDNA);
 router.post('/users/:id/dna/recalculate', recalculateUserDNA);
 
-// AI Logs
-router.get('/ai-logs', getAdminAILogs);
+// Exclusive Listings
+router.get('/exclusive', getExclusiveListings);
+router.post('/exclusive', createExclusiveListing);
+router.patch('/exclusive/:id', updateExclusiveListing);
+router.post('/exclusive/:id/verify', verifyExclusiveListing);
+router.delete('/exclusive/:id', deleteExclusiveListing);
 
-// Circuits Admin CRUD
+// AI Telemetry
+router.get('/ai-logs', getAILogs);
+router.get('/ai-metrics', getAIMetrics);
+
+// Circuits
 router.get('/circuits', getAdminCircuits);
 router.post('/circuits', createCircuit);
 router.patch('/circuits/:id', updateCircuit);
@@ -81,5 +123,3 @@ router.delete('/circuits/:id', deleteCircuit);
 router.post('/circuits/:id/duplicate', duplicateCircuit);
 
 module.exports = router;
-
-

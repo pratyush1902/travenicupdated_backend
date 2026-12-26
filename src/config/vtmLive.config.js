@@ -55,16 +55,16 @@ const VTM_LIVE_CONFIG = {
     backgroundAlerts: 'PAID',
   },
 
-  // External places & routing providers
-  placesProvider: process.env.PLACES_PROVIDER || (process.env.GOOGLE_PLACES_API_KEY ? 'google' : 'overpass'),
-  externalPlacesDailyLimit: parseIntEnv('PLACES_DAILY_LIMIT', 200),
+  // Places & routing providers (places are strictly DB-only; OSRM is used for travel times only)
+  placesProvider: 'db_only',
+  externalPlacesEnabled: false,
+  externalPlacesDailyLimit: parseIntEnv('PLACES_DAILY_LIMIT', 0),
   externalPlacesTimeoutMs: parseIntEnv('PLACES_TIMEOUT_MS', 5000),
-  overpassUrl: process.env.OVERPASS_URL || 'https://overpass-api.de/api/interpreter',
-  overpassFallbackUrls: process.env.OVERPASS_URL ? [] : ['https://overpass.private.coffee/api/interpreter'],
-  nominatimUrl: process.env.NOMINATIM_URL || 'https://nominatim.openstreetmap.org',
   osrmUrl: process.env.OSRM_URL || 'https://router.project-osrm.org',
   osrmTableMaxCandidates: parseIntEnv('OSRM_TABLE_MAX_CANDIDATES', 25),
-  osmAttribution: '© OpenStreetMap contributors',
+  osmAttribution: 'Travenic Verified Database',
+  verifiedStaleMonths: 6,
+  emergencyHospitalNumber: '112',
 
   // App release gate
   appPublished: parseBoolEnv('APP_PUBLISHED', false),

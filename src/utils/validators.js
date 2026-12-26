@@ -5,6 +5,9 @@ const createDestinationSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
   description: z.string().optional(),
   heroImage: z.string().url().optional().nullable(),
+  budgetInfo: z.string().optional().nullable(),
+  checklistInfo: z.string().optional().nullable(),
+  hubInfo: z.string().optional().nullable(),
   stateId: z.string().uuid('Invalid state ID'),
 });
 
@@ -21,6 +24,8 @@ const createTravelSpotSchema = z.object({
   priorityScore: z.number().int().min(1).max(10).default(5),
   openingTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, 'Invalid time format (HH:mm)').optional().nullable(),
   closingTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, 'Invalid time format (HH:mm)').optional().nullable(),
+  openingHours: z.any().optional().nullable(),
+  open24Hours: z.boolean().optional().default(false),
   closedDays: z.array(z.string()).optional().default([]),
   bestMonths: z.string().optional().nullable(),
   difficultyLevel: z.enum(['easy', 'moderate', 'hard']).optional().default('easy'),
@@ -35,6 +40,10 @@ const createTravelSpotSchema = z.object({
   imageUrl: z.string().url().optional().nullable(),
   galleryUrls: z.array(z.string().url()).optional().default([]),
   aiSummary: z.string().optional().nullable(),
+  physicalEffort: z.number().int().min(1).max(10).optional().default(5),
+  mentalEffort: z.number().int().min(1).max(10).optional().default(5),
+  popularity: z.number().min(0).max(10).optional().default(5),
+  uniqueness: z.number().min(0).max(10).optional().default(5),
   destinationId: z.string().uuid('Invalid destination ID'),
   zoneId: z.string().uuid('Invalid zone ID').optional().nullable(),
 });
@@ -60,36 +69,34 @@ const createTripSchema = z.object({
   start_date: z.string().refine((val) => !isNaN(Date.parse(val)), { message: 'Invalid start_date format' }),
   end_date: z.string().refine((val) => !isNaN(Date.parse(val)), { message: 'Invalid end_date format' }),
   traveler_count: z.number().int().positive().optional().default(1),
+  starting_city: z.string().optional().or(z.literal("")),
   travel_style: z.string().optional().default("Balanced"),
-  travel_type: z.union([z.string(), z.array(z.string())]).optional().default("Adventure"),
-    start_details: z.object({
-      mode: z.enum(['flight', 'train', 'bus', 'car']).default('car'),
-      from_location: z.string().min(1, 'From location is required'),
-      to_location: z.string().min(1, 'To location is required'),
-      arrival_time: z.string().refine((val) => !isNaN(Date.parse(val)), { message: 'Invalid arrival_time format' }),
-      departure_time: z.string().refine((val) => !isNaN(Date.parse(val)), { message: 'Invalid departure_time format' }).optional().nullable(),
-      notes: z.string().optional().nullable(),
-    }).optional(),
-    end_details: z.object({
-      mode: z.enum(['flight', 'train', 'bus', 'car']).default('car'),
-      from_location: z.string().min(1, 'From location is required'),
-      to_location: z.string().min(1, 'To location is required'),
-      departure_time: z.string().refine((val) => !isNaN(Date.parse(val)), { message: 'Invalid departure_time format' }),
-      arrival_time: z.string().refine((val) => !isNaN(Date.parse(val)), { message: 'Invalid arrival_time format' }).optional().nullable(),
-      notes: z.string().optional().nullable(),
-    }).optional(),
-  });
+  travel_type: z.string().optional().default("Adventure"),
+  start_details: z.object({
+    mode: z.enum(['flight', 'train', 'bus', 'car']).default('car'),
+    from_location: z.string().min(1, 'From location is required'),
+    to_location: z.string().min(1, 'To location is required'),
+    arrival_time: z.string().refine((val) => !isNaN(Date.parse(val)), { message: 'Invalid arrival_time format' }),
+    departure_time: z.string().refine((val) => !isNaN(Date.parse(val)), { message: 'Invalid departure_time format' }).optional().nullable(),
+    notes: z.string().optional().nullable(),
+  }).optional(),
+  end_details: z.object({
+    mode: z.enum(['flight', 'train', 'bus', 'car']).default('car'),
+    from_location: z.string().min(1, 'From location is required'),
+    to_location: z.string().min(1, 'To location is required'),
+    departure_time: z.string().refine((val) => !isNaN(Date.parse(val)), { message: 'Invalid departure_time format' }),
+    arrival_time: z.string().refine((val) => !isNaN(Date.parse(val)), { message: 'Invalid arrival_time format' }).optional().nullable(),
+    notes: z.string().optional().nullable(),
+  }).optional(),
+});
 
 // ---------- Booking ----------
 const createBookingSchema = z.object({
   tripId: z.string().uuid('Invalid trip ID').optional().nullable(),
   activityId: z.string().uuid('Invalid activity ID').optional().nullable(),
-  transportId: z.string().uuid('Invalid transport ID').optional().nullable(),
   numberOfPersons: z.number().int().positive('Number of persons must be positive'),
-  type: z.enum(['ACTIVITY', 'TRANSPORT']).optional().default('ACTIVITY'),
-  scheduledDate: z.string().refine((val) => !isNaN(Date.parse(val)), { message: 'Invalid scheduledDate format' }).optional().nullable(),
-}).refine(data => data.tripId || data.activityId || data.transportId, {
-  message: "Either tripId, activityId, or transportId must be provided",
+}).refine(data => data.tripId || data.activityId, {
+  message: "Either tripId or activityId must be provided",
   path: ["tripId"],
 });
 

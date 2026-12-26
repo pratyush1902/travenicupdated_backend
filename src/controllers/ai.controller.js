@@ -1019,7 +1019,7 @@ async function chatWithAssistant(req, res) {
     }
 
     const VTM_LIVE_CONFIG = require('../config/vtmLive.config');
-    const { shouldHandleAsNearbySearch, runSharedNearbyChat, parseNearbyIntentDeterministic, executeNearbySearch } = require('../services/nearbySearch.service');
+    const { shouldHandleAsNearbySearch, runSharedNearbyChat, parseNearbyIntentDeterministic, executeNearbySearch, formatSearchMeta } = require('../services/nearbySearch.service');
     const { buildVtmContext } = require('./vtm.controller');
     const isNearbyQuestion = shouldHandleAsNearbySearch(latestUserMsg);
 
@@ -1369,6 +1369,12 @@ CRITICAL OPERATING RULES:
         finalAnswerText = nearbyRes.answer;
       }
     }
+    if (nearbyRes?.noResults) {
+      finalAnswerText = nearbyRes.answer;
+    }
+    if (nearbyRes?.emergencyNumber && !String(finalAnswerText || '').includes(nearbyRes.emergencyNumber)) {
+      finalAnswerText = `${finalAnswerText}\n\n${nearbyRes.emergencyMessage}`;
+    }
 
     // 7. Telemetry logging
     const { sanitizeErrorMessage } = require('../utils/redactCoordinates');
@@ -1385,24 +1391,7 @@ CRITICAL OPERATING RULES:
       answer: finalAnswerText,
       toolCalls: result.toolCallsExecuted,
       cards: nearbyRes?.cards || undefined,
-      searchMeta: nearbyRes
-        ? {
-            category: nearbyRes.category,
-            anchor: nearbyRes.anchor,
-            anchorLabel: nearbyRes.anchorLabel,
-            searchedRadiusKm: nearbyRes.searchedRadiusKm,
-            widenedFromKm: nearbyRes.widenedFromKm,
-            externalCapReached: nearbyRes.externalCapReached,
-            providerFailed: nearbyRes.providerFailed,
-            osrmUsed: nearbyRes.osrmUsed,
-            noResults: nearbyRes.noResults,
-            hasMore: Boolean(nearbyRes.hasMore),
-            offset: nearbyRes.offset || 0,
-            totalAvailable: nearbyRes.totalAvailable || 0,
-            searchParams: nearbyRes.searchParams,
-            attribution: nearbyRes.attribution,
-          }
-        : undefined,
+      searchMeta: nearbyRes ? formatSearchMeta(nearbyRes) : undefined,
       expenseRecorded: expenseTool?.payload || undefined,
       journalRecorded: journalTool?.payload || undefined,
       meta: result.meta,
