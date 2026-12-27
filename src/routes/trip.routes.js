@@ -1,10 +1,15 @@
 const express = require('express');
 const router = express.Router();
 const authMiddleware = require('../middleware/auth.middleware');
-const { createTrip, getTrips, getTripById, updateTripStatus, getActiveTrip, generateItinerary, getDayTimeline, rebuildDayTimeline, upsertTripStartDetails, upsertTripEndDetails, generateInviteLink, acceptInvite } = require('../controllers/trip.controller');
+const { createTrip, getTrips, getTripById, updateTrip, updateTripStatus, getActiveTrip, generateItinerary, getDayTimeline, rebuildDayTimeline, upsertTripStartDetails, upsertTripEndDetails, generateInviteLink, acceptInvite, publishTemplate, listTemplates, cloneTemplate, deleteTrip } = require('../controllers/trip.controller');
 
 // All trip routes require authentication
 router.use(authMiddleware);
+
+// Trip templates (registered before /:id so 'templates' isn't captured as an id)
+router.get('/templates/list', listTemplates);
+router.post('/templates/:id/clone', cloneTemplate);
+router.post('/:id/template', publishTemplate);
 
 // POST /trips
 router.post('/', createTrip);
@@ -21,6 +26,13 @@ router.get('/active', getActiveTrip);
 
 // GET /trips/:id
 router.get('/:id', getTripById);
+
+// DELETE /trips/:id
+router.delete('/:id', deleteTrip);
+
+// PATCH & PUT /trips/:id — modify trip dates, duration, destinations
+router.patch('/:id', updateTrip);
+router.put('/:id', updateTrip);
 
 // PATCH /trips/:id/status
 router.patch('/:id/status', updateTripStatus);

@@ -4,19 +4,20 @@ const logger = require('../utils/logger');
 function authMiddleware(req, res, next) {
   const JWT_SECRET = process.env.JWT_SECRET;
   try {
-    // Check for token in: 1) cookies, 2) Authorization header, 3) query param (for SSE)
-    let token = req.cookies?.token;
+    // Check for token in: 1) Authorization header, 2) cookies, 3) query param (for SSE)
+    let token = null;
+    let source = 'none';
 
-    if (!token) {
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        token = authHeader.split(' ')[1];
-      }
-    }
-
-    // Fallback: query param (needed for EventSource/SSE which can't send headers)
-    if (!token && req.query?.token) {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      token = authHeader.split(' ')[1];
+      source = 'header';
+    } else if (req.cookies?.token) {
+      token = req.cookies.token;
+      source = 'cookie';
+    } else if (req.query?.token) {
       token = req.query.token;
+      source = 'query';
     }
 
     if (!token) {
@@ -24,7 +25,7 @@ function authMiddleware(req, res, next) {
       return res.status(401).json({ error: 'Authentication required. Please log in.' });
     }
 
-    logger.info(`Auth success for token from ${req.cookies?.token ? 'cookie' : req.headers.authorization ? 'header' : 'query'}`);
+    logger.info(`Auth success for token from ${source}`);
 
     // Verify token
     const decoded = jwt.verify(token, JWT_SECRET);

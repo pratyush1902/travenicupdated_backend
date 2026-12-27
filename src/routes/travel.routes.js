@@ -13,6 +13,7 @@ const {
   getNearbySpotsByCoords,
 } = require('../controllers/travel.controller');
 const { getCurrentWeather } = require('../controllers/weather.controller');
+const { getCircuits, getCircuitById } = require('../controllers/circuit.controller');
 
 // GET /states
 router.get('/states', getStates);
@@ -47,5 +48,10 @@ router.get('/activities/:id', getActivityById);
 // GET /weather
 router.get('/weather', getCurrentWeather);
 
-module.exports = router;
+// GET /circuits
+router.get('/circuits', getCircuits);
 
+// GET /circuits/:id
+router.get('/circuits/:id', getCircuitById);
+
+module.exports = router;

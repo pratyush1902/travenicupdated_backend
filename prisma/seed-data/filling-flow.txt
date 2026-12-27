@@ -1,0 +1,29 @@
+Travenic master data entry — Filling Flow & Import Guide
+
+How to fill
+1. Fill the sheets in the order below. A row can only point to rows that already exist in earlier sheets.
+2. One row per record. Headers are the exact API field names, so an import script can map them directly.
+3. Yellow header = required. Gray header = optional: leave it blank and the database default applies (see Field guide).
+4. Link columns use names and slugs, not IDs (e.g. Destinations.stateCode = the state's code). The import looks up the real IDs.
+5. Column A (check) flags missing required values, broken links and duplicates. Every filled row should say OK before import. The import skips this column.
+6. List fields (tags, suitableFor, transportOptions, gallery, galleryUrls...) take comma-separated values; the import turns them into JSON arrays. closedDays is a multi-pick dropdown.
+7. yes / no dropdowns map to true / false. Times are HH:mm text (09:00). Prices are in INR.
+8. Row 2 on States, Destinations, Zones, Spots and Vehicles holds the examples from the spec. Verify the Nohkalikai Falls coordinates before importing.
+
+Fill order
+Step | Sheet                         | Links to
+1    | States                        | —
+2    | Destinations                  | States (code)
+3    | Zones (optional)              | Destinations (slug)
+4    | Spots                         | Destinations (slug), Zones (name)
+5    | Activities                    | Spots (slug)
+6    | Circuits                      | States (name)
+6    | CircuitStops                  | Circuits (slug), Destinations (slug)
+6    | Seasons                       | Circuits (slug)
+7    | Listings                      | Destinations (slug)
+8    | Marketplace (optional)        | —
+9    | Providers, Vehicles (optional)| —
+9    | TransportListings             | Providers (name), Vehicles (name)
+10   | QuizVersions                  | —
+10   | QuizQuestions                 | QuizVersions (version)
+10   | QuizOptions                   | QuizQuestions (version + order)

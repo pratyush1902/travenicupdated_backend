@@ -164,6 +164,26 @@ async function generateDaySlots(dayId) {
   return createdSlots;
 }
 
+/**
+ * Look up a modern Slot by ID, migrating its ItineraryDay from legacy slots first if needed.
+ */
+async function resolveOrMigrateSlotById(slotId, includeDay = false) {
+  let slot = await prisma.slot.findUnique({
+    where: { id: slotId },
+    ...(includeDay ? { include: { day: true } } : {})
+  });
+  if (slot) return slot;
+
+  const legacySlot = await prisma.itinerarySlot.findUnique({ where: { id: slotId } });
+  if (!legacySlot) return null;
+
+  await migrateDayToModern(legacySlot.dayId);
+  return await prisma.slot.findFirst({
+    where: { dayId: legacySlot.dayId, slotType: legacySlot.slotType },
+    ...(includeDay ? { include: { day: true } } : {})
+  });
+}
+
 async function addSpotBlock(slotId, spotId, dayId = null, slotType = null) {
   // 1. Fetch spot info
   const spot = await prisma.travelSpot.findUnique({ where: { id: spotId } });
@@ -171,23 +191,21 @@ async function addSpotBlock(slotId, spotId, dayId = null, slotType = null) {
 
   let slot = null;
 
-  // 2. Try to find the slot
+  // 2. Try to find or migrate the target slot
   if (slotId) {
-    slot = await prisma.slot.findUnique({ 
-      where: { id: slotId },
-      include: { day: true }
-    });
+    slot = await resolveOrMigrateSlotById(slotId, true);
+    if (slot) slotId = slot.id;
   } else if (dayId && slotType) {
-    // If no slotId, find by dayId and slotType
+    // Migrate any existing legacy slots on this day first so existing stops stay visible alongside the new slot
+    await migrateDayToModern(dayId);
+
     slot = await prisma.slot.findFirst({
       where: { dayId, slotType },
       include: { day: true }
     });
 
-    // If still not found, create it!
     if (!slot) {
       console.log(`[addSpotBlock] Slot not found for Day: ${dayId}, Type: ${slotType}. Creating...`);
-      // Define default times based on type
       const times = {
         'MORNING': { start: '08:00', end: '12:00' },
         'AFTERNOON': { start: '12:00', end: '17:00' },
@@ -205,112 +223,53 @@ async function addSpotBlock(slotId, spotId, dayId = null, slotType = null) {
         },
         include: { day: true }
       });
-      slotId = slot.id; // Update slotId for subsequent operations
-    } else {
-      slotId = slot.id;
     }
+    slotId = slot.id;
   }
 
-  if (slot) {
-    const lastBlock = await prisma.block.findFirst({
-      where: { slotId },
-      orderBy: { orderIndex: 'desc' }
-    });
+  if (!slot) {
+    throw new Error('Slot not found');
+  }
 
-    const duration = spot.visitDurationMinutes || 60;
-    const orderIndex = (lastBlock?.orderIndex || 0) + 1;
-    let startTime = lastBlock?.endTime || slot.startTime || '09:00';
-    let endTime = addMinutes(startTime, duration);
+  const lastBlock = await prisma.block.findFirst({
+    where: { slotId },
+    orderBy: { orderIndex: 'desc' }
+  });
 
-    console.log(`[addSpotBlock] Creating block: ${spot.name}, Slot: ${slotId}, Start: ${startTime}, End: ${endTime}`);
+  const duration = spot.visitDurationMinutes || 60;
+  const orderIndex = (lastBlock?.orderIndex || 0) + 1;
+  const startTime = lastBlock?.endTime || slot.startTime || '09:00';
+  const endTime = addMinutes(startTime, duration);
 
-    await prisma.$transaction(async (tx) => {
-      await tx.block.create({
-        data: {
-          slotId,
-          blockType: 'SPOT',
-          spotId,
-          title: spot.name,
-          description: spot.description,
-          startTime,
-          endTime,
-          duration,
-          orderIndex
-        }
-      });
-    });
+  console.log(`[addSpotBlock] Creating block: ${spot.name}, Slot: ${slotId}, Start: ${startTime}, End: ${endTime}`);
 
-    // await recalculateDayRoutes(slot.dayId);
-
-    return await prisma.slot.findUnique({
-      where: { id: slotId },
-      include: {
-        blocks: {
-          orderBy: { orderIndex: 'asc' },
-          include: { spot: true }
-        }
+  await prisma.$transaction(async (tx) => {
+    await tx.block.create({
+      data: {
+        slotId,
+        blockType: 'SPOT',
+        spotId,
+        title: spot.name,
+        description: spot.description,
+        startTime,
+        endTime,
+        duration,
+        orderIndex
       }
     });
-  }
+  });
 
-  // 3. Try legacy ItinerarySlot
-  const legacySlot = await prisma.itinerarySlot.findUnique({
+  // await recalculateDayRoutes(slot.dayId);
+
+  return await prisma.slot.findUnique({
     where: { id: slotId },
-    include: { 
-      spots: { 
-        orderBy: { visitOrder: 'desc' },
-        take: 1
+    include: {
+      blocks: {
+        orderBy: { orderIndex: 'asc' },
+        include: { spot: true }
       }
     }
   });
-
-  if (legacySlot) {
-    const lastSpot = legacySlot.spots[0];
-    const visitOrder = (lastSpot?.visitOrder || 0) + 1;
-
-    await prisma.itinerarySpot.create({
-      data: {
-        slotId: slotId,
-        spotId: spotId,
-        visitOrder: visitOrder,
-        travelMinutesFromPrevious: 0
-      }
-    });
-
-    // Return current legacy slot as a compatible "modern" slot object
-    const updatedLegacySlot = await prisma.itinerarySlot.findUnique({
-      where: { id: slotId },
-      include: {
-        spots: {
-          orderBy: { visitOrder: 'asc' },
-          include: { spot: true }
-        }
-      }
-    });
-
-    return {
-      id: updatedLegacySlot.id,
-      slot_type: updatedLegacySlot.slotType,
-      start_time: updatedLegacySlot.startTime,
-      end_time: updatedLegacySlot.endTime,
-      blocks: updatedLegacySlot.spots.map((is, idx) => ({
-        id: is.id,
-        block_type: 'SPOT',
-        spot_id: is.spot.id,
-        name: is.spot.name,
-        image: is.spot.imageUrl,
-        visit_duration: is.spot.visitDurationMinutes,
-        startTime: is.startTime || '00:00',
-        endTime: is.endTime || '00:00',
-        description: is.spot.description,
-        orderIndex: idx,
-        latitude: is.spot.latitude,
-        longitude: is.spot.longitude
-      }))
-    };
-  }
-
-  throw new Error('Slot not found');
 }
 
 async function recalculateDayRoutes(dayId, startTimeMinutes = null) {
@@ -341,162 +300,72 @@ async function recalculateDayRoutes(dayId, startTimeMinutes = null) {
       include: {
         blocks: {
           orderBy: { orderIndex: 'asc' },
-          include: {
-            spot: {
-              include: { destination: true }
-            }
-          }
+          include: { spot: true }
         }
       }
-    });
-
-    // 1. Gather all SPOT blocks and ACTIVITY blocks across all slots to find duplicates
-    const spotIdsInDay = slots.flatMap(s => s.blocks.filter(b => b.blockType === 'SPOT').map(b => b.spotId)).filter(Boolean);
-    const activityBlockIds = slots.flatMap(s => s.blocks.filter(b => b.blockType === 'ACTIVITY')).map(b => {
-      let meta = b.metadata;
-      if (typeof meta === 'string') {
-        try { meta = JSON.parse(meta); } catch (e) {}
-      }
-      return meta?.activityId;
-    }).filter(Boolean);
-
-    const dayActivities = await tx.activity.findMany({
-      where: { id: { in: activityBlockIds } }
     });
 
     let currentTimeMinutes = startTimeMinutes !== null ? startTimeMinutes : (isFirstDay ? Math.max(540, arrivalMinutes) : 540); // 9:00 AM default
 
     console.log(`[recalculateDayRoutes] Found ${slots.length} slots for day ${dayId}`);
-
-    // Fetch previous day's last visited spot to support inter-destination travel blocks
-    let lastSpotOfPrevDay = null;
-    if (day.dayNumber > 1) {
-      const prevDay = await tx.itineraryDay.findFirst({
-        where: {
-          tripId: day.tripId,
-          dayNumber: day.dayNumber - 1
-        },
-        include: {
-          newSlots: {
-            orderBy: { position: 'desc' },
-            include: {
-              blocks: {
-                where: { blockType: 'SPOT' },
-                orderBy: { orderIndex: 'desc' },
-                include: {
-                  spot: {
-                    include: { destination: true }
-                  }
-                }
-              }
-            }
-          }
-        }
-      });
-
-      if (prevDay && prevDay.newSlots.length > 0) {
-        for (const prevSlot of prevDay.newSlots) {
-          if (prevSlot.blocks.length > 0) {
-            lastSpotOfPrevDay = prevSlot.blocks[0].spot;
-            break;
-          }
-        }
-      }
-    }
-
     const results = [];
-    let lastProcessedSpot = lastSpotOfPrevDay;
+    let lastProcessedSpot = null;
 
     let currentMinutes = currentTimeMinutes;
     
     for (const slot of slots) {
-      // 2. Fetch existing SPOT and ACTIVITY blocks to preserve them, filtering out duplicate activity blocks
-      const baseBlocks = slot.blocks.filter(b => {
-        if (b.blockType === 'TRAVEL') return false;
-        if (b.blockType === 'ACTIVITY') {
-          let meta = b.metadata;
-          if (typeof meta === 'string') {
-            try { meta = JSON.parse(meta); } catch (e) {}
-          }
-          const actId = meta?.activityId;
-          const activity = dayActivities.find(a => a.id === actId);
-          if (activity && activity.travelSpotId && spotIdsInDay.includes(activity.travelSpotId)) {
-            console.log(`[recalculateDayRoutes] Pruning duplicate activity block: ${b.title} (spot ${activity.travelSpotId} is present)`);
-            return false;
-          }
-        }
-        return true;
-      });
+      // 2. Fetch existing SPOT and ACTIVITY blocks to preserve them
+      const baseBlocks = slot.blocks.filter(b => b.blockType !== 'TRAVEL');
 
       // 3. Clear ALL blocks for this slot to start fresh
       await tx.block.deleteMany({
         where: { slotId: slot.id }
       });
 
-      // 4. Align currentMinutes with slot startTime if configured
-      let slotStartTimeMinutes = currentMinutes;
-      if (slot.startTime) {
-        const [sh, sm] = slot.startTime.split(':').map(Number);
-        if (!isNaN(sh) && !isNaN(sm)) {
-          slotStartTimeMinutes = sh * 60 + sm;
-        }
-      }
-      currentMinutes = Math.max(currentMinutes, slotStartTimeMinutes);
-
       // Update slot start/end if they exist
       const slotStartTime = `${String(Math.floor(currentMinutes / 60)).padStart(2, '0')}:${String(currentMinutes % 60).padStart(2, '0')}`;
       
-      const formatTime = (mins) => {
-        const h = Math.floor(mins / 60) % 24;
-        const m = mins % 60;
-        return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-      };
-
       let currentOrder = 1;
 
       for (let i = 0; i < baseBlocks.length; i++) {
         const curr = baseBlocks[i];
 
-        // 4. Insert TRAVEL block if there's a previous spot (even from a previous slot/day)
+        // 4. Insert TRAVEL block if there's a previous spot (even from a previous slot)
         if (lastProcessedSpot && curr.spotId && curr.spot) {
-          const isFromPrevDay = lastProcessedSpot === lastSpotOfPrevDay;
-          const isDestChange = lastProcessedSpot.destinationId !== curr.spot.destinationId;
+          const route = await routeService.getRouteBetweenSpots(lastProcessedSpot, curr.spot);
+          const travelDuration = route?.travelTimeMinutes || 30;
 
-          if (!isFromPrevDay || isDestChange) {
-            const route = await routeService.getRouteBetweenSpots(lastProcessedSpot, curr.spot);
-            const travelDuration = route?.travelTimeMinutes || 30;
+          const travelMinutes = `${String(Math.floor(currentMinutes / 60)).padStart(2, '0')}:${String(currentMinutes % 60).padStart(2, '0')}`;
+          
+          await tx.block.create({
+            data: {
+              slotId: slot.id,
+              blockType: 'TRAVEL',
+              fromSpotId: lastProcessedSpot.id,
+              toSpotId: curr.spotId,
+              title: `Travel to ${curr.title || 'Next Spot'}`,
+              description: `Estimated ${travelDuration} mins`,
+              startTime: travelMinutes,
+              duration: travelDuration,
+              endTime: `${String(Math.floor((currentMinutes + travelDuration) / 60)).padStart(2, '0')}:${String((currentMinutes + travelDuration) % 60).padStart(2, '0')}`,
+              distanceKm: route?.distanceKm || 0,
+              travelTimeMinutes: travelDuration,
+              orderIndex: currentOrder++,
+              metadata: { geometry: route?.geometry },
+              travelType: lastProcessedSpot.destinationId !== curr.spot.destinationId 
+                ? 'inter_destination' 
+                : 'intra_destination'
+            }
+          });
 
-            const travelStartTime = formatTime(currentMinutes);
-            const travelEndTime = formatTime(currentMinutes + travelDuration);
-            
-            await tx.block.create({
-              data: {
-                slotId: slot.id,
-                blockType: 'TRAVEL',
-                fromSpotId: lastProcessedSpot.id,
-                toSpotId: curr.spotId,
-                title: isDestChange ? `Travel to ${curr.spot?.destination?.name || curr.title}` : `Travel to ${curr.title || 'Next Spot'}`,
-                description: `Estimated ${travelDuration} mins`,
-                startTime: travelStartTime,
-                duration: travelDuration,
-                endTime: travelEndTime,
-                distanceKm: route?.distanceKm || 0,
-                travelTimeMinutes: travelDuration,
-                orderIndex: currentOrder++,
-                metadata: { geometry: route?.geometry },
-                travelType: isDestChange ? 'inter_destination' : 'intra_destination'
-              }
-            });
-
-            currentMinutes += travelDuration;
-          }
+          currentMinutes += travelDuration;
         }
 
         // 5. Create the preserved block with new timing and order
-        const startTime = formatTime(currentMinutes);
+        const startTime = `${String(Math.floor(currentMinutes / 60)).padStart(2, '0')}:${String(currentMinutes % 60).padStart(2, '0')}`;
         const duration = curr.duration || 60;
         const endTimeMinutes = currentMinutes + duration;
-        const endTime = formatTime(endTimeMinutes);
+        const endTime = `${String(Math.floor(endTimeMinutes / 60)).padStart(2, '0')}:${String(endTimeMinutes % 60).padStart(2, '0')}`;
         const orderIndex = currentOrder++;
 
         console.log(`[recalculateDayRoutes] Creating preserved block: ${curr.title}, Slot: ${slot.id}, Start: ${startTime}, End: ${endTime}`);
@@ -606,7 +475,10 @@ async function migrateDayToModern(dayId) {
         }
       });
 
+      let currentTime = modernSlot.startTime;
       for (const [index, lSpot] of legacySlot.spots.entries()) {
+        const duration = lSpot.spot.visitDurationMinutes || 60;
+        const endTime = addMinutes(currentTime, duration);
         await prisma.block.create({
           data: {
             slotId: modernSlot.id,
@@ -614,12 +486,13 @@ async function migrateDayToModern(dayId) {
             spotId: lSpot.spotId,
             title: lSpot.spot.name,
             description: lSpot.spot.description,
-            startTime: modernSlot.startTime,
-            endTime: addMinutes(modernSlot.startTime, lSpot.spot.visitDurationMinutes || 60),
-            duration: lSpot.spot.visitDurationMinutes || 60,
+            startTime: currentTime,
+            endTime,
+            duration,
             orderIndex: index + 1
           }
         });
+        currentTime = endTime;
       }
     }
   }
@@ -628,64 +501,12 @@ async function migrateDayToModern(dayId) {
 async function addActivityBlock(slotId, activityId) {
   let [activity, slot] = await Promise.all([
     prisma.activity.findUnique({ where: { id: activityId } }),
-    prisma.slot.findUnique({ where: { id: slotId } })
+    resolveOrMigrateSlotById(slotId)
   ]);
 
   if (!activity) throw new Error('Activity not found');
-
-  if (!slot) {
-    const legacySlot = await prisma.itinerarySlot.findUnique({ where: { id: slotId } });
-    if (legacySlot) {
-      await migrateDayToModern(legacySlot.dayId);
-      slot = await prisma.slot.findFirst({
-        where: { dayId: legacySlot.dayId, slotType: legacySlot.slotType }
-      });
-      if (slot) slotId = slot.id;
-    }
-  }
-
   if (!slot) throw new Error('Slot not found');
-
-  // 1. Check if the day already contains a SPOT block for the parent spot of this activity
-  if (activity.travelSpotId) {
-    const spotInDay = await prisma.block.findFirst({
-      where: {
-        slot: { dayId: slot.dayId },
-        blockType: 'SPOT',
-        spotId: activity.travelSpotId
-      }
-    });
-
-    if (spotInDay) {
-      console.log(`[addActivityBlock] Spot ${activity.travelSpotId} already exists in day ${slot.dayId}. Skipping duplicate activity block.`);
-      await recalculateDayRoutes(slot.dayId);
-      return await prisma.slot.findUnique({
-        where: { id: slotId },
-        include: { blocks: { orderBy: { orderIndex: 'asc' } } }
-      });
-    }
-  }
-
-  // 2. Check if this activity is already in this slot to prevent duplicates (DB-agnostic)
-  const slotBlocks = await prisma.block.findMany({
-    where: { slotId }
-  });
-
-  const existingBlock = slotBlocks.find(b => {
-    if (b.blockType !== 'ACTIVITY') return false;
-    let meta = b.metadata;
-    if (typeof meta === 'string') {
-      try { meta = JSON.parse(meta); } catch (e) {}
-    }
-    return meta && meta.activityId === activityId;
-  });
-
-  if (existingBlock) {
-    return await prisma.slot.findUnique({
-      where: { id: slotId },
-      include: { blocks: { orderBy: { orderIndex: 'asc' } } }
-    });
-  }
+  slotId = slot.id;
 
   const lastBlock = await prisma.block.findFirst({
     where: { slotId },

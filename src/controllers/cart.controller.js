@@ -1,233 +1,228 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../config/database');
 const logger = require('../utils/logger');
-const razorpayService = require('../services/razorpay.service');
+const bookingService = require('../services/booking.service');
 
-// ─── GET /cart ──────────────────────────────────────────────────────────
+const CART_INCLUDE = {
+  activity: {
+    select: { id: true, name: true, imageUrl: true, price: true },
+  },
+  transportListing: {
+    include: {
+      vehicleModel: { select: { name: true, type: true, imageUrl: true } },
+      provider: { select: { name: true, phone: true, rating: true } },
+    },
+  },
+  trip: {
+    select: { id: true, title: true },
+  },
+};
+
+function parsePositiveQty(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 1) return null;
+  return Math.floor(n);
+}
+
+// GET /cart
 async function getCart(req, res) {
   try {
     const userId = req.user.userId;
-    const { tripId } = req.query;
-
-    const where = { userId };
-    if (tripId) where.tripId = tripId;
+    const tripId = req.query?.tripId ? String(req.query.tripId).trim() : null;
 
     const items = await prisma.cartItem.findMany({
-      where,
-      include: {
-        activity: { select: { id: true, name: true, imageUrl: true } },
-        transportListing: {
-          include: { provider: true, vehicleModel: true }
-        },
-        trip: { select: { id: true, title: true } }
+      where: {
+        userId,
+        ...(tripId ? { tripId } : {}),
       },
+      include: CART_INCLUDE,
       orderBy: { createdAt: 'desc' },
     });
 
-    return res.status(200).json({ items });
+    return res.json({ items });
   } catch (error) {
     logger.error('getCart error:', error);
-    return res.status(500).json({ error: 'Internal server error.' });
+    return res.status(500).json({ error: 'Failed to load cart.' });
   }
 }
 
-// ─── POST /cart ─────────────────────────────────────────────────────────
+// POST /cart
 async function addToCart(req, res) {
   try {
     const userId = req.user.userId;
     const {
-      tripId,
-      type, // 'ACTIVITY' | 'TRANSPORT'
+      tripId: rawTripId,
+      type = 'ACTIVITY',
       activityId,
       transportListingId,
-      numberOfPersons,
+      numberOfPersons = 1,
       scheduledDate,
       transportDetails,
-      price
-    } = req.body;
+    } = req.body || {};
 
-    if (!type || !price) {
-      return res.status(400).json({ error: 'Missing required fields.' });
+    const qty = parsePositiveQty(numberOfPersons);
+    if (!qty) {
+      return res.status(400).json({ error: 'numberOfPersons must be a positive integer.' });
     }
 
-    if (type === 'ACTIVITY' && !activityId) {
-      return res.status(400).json({ error: 'Activity ID is required for ACTIVITY type.' });
+    const bookingType = type === 'TRANSPORT' ? 'TRANSPORT' : 'ACTIVITY';
+    const tripId = rawTripId ? String(rawTripId).trim() : null;
+
+    if (tripId) {
+      const trip = await prisma.trip.findFirst({
+        where: { id: tripId, OR: [{ userId }, { members: { some: { userId } } }] },
+        select: { id: true },
+      });
+      if (!trip) return res.status(404).json({ error: 'Trip not found or access denied.' });
     }
 
-    if (type === 'TRANSPORT' && !transportListingId) {
-      return res.status(400).json({ error: 'Transport Listing ID is required for TRANSPORT type.' });
-    }
-
-    // Check if same item already exists in cart for this trip
-    const existing = await prisma.cartItem.findFirst({
-      where: {
-        userId,
-        tripId,
-        type,
-        activityId: activityId || undefined,
-        transportListingId: transportListingId || undefined,
+    let unitPrice = 0;
+    if (bookingType === 'ACTIVITY') {
+      if (!activityId) return res.status(400).json({ error: 'activityId is required for activity items.' });
+      const activity = await prisma.activity.findUnique({
+        where: { id: activityId },
+        select: { id: true, price: true, isBookable: true },
+      });
+      if (!activity) return res.status(404).json({ error: 'Activity not found.' });
+      unitPrice = activity.price;
+    } else {
+      if (!transportListingId) {
+        return res.status(400).json({ error: 'transportListingId is required for transport items.' });
       }
-    });
-
-    if (existing) {
-      return res.status(400).json({ error: 'Item already in cart.' });
+      const listing = await prisma.transportListing.findUnique({
+        where: { id: transportListingId },
+        select: { id: true, pricePerDay: true },
+      });
+      if (!listing) return res.status(404).json({ error: 'Transport listing not found.' });
+      unitPrice = listing.pricePerDay;
     }
 
-    const cartItem = await prisma.cartItem.create({
+    const effectiveDays =
+      bookingType === 'TRANSPORT' && transportDetails && typeof transportDetails === 'object' && Number(transportDetails.days) > 1
+        ? Math.floor(Number(transportDetails.days))
+        : 1;
+    const totalPrice = Number((unitPrice * qty * effectiveDays).toFixed(2));
+    const serializedTransportDetails =
+      transportDetails == null
+        ? null
+        : typeof transportDetails === 'string'
+          ? transportDetails
+          : JSON.stringify(transportDetails);
+
+    const parsedDate = scheduledDate ? new Date(scheduledDate) : null;
+    if (parsedDate && Number.isNaN(parsedDate.getTime())) {
+      return res.status(400).json({ error: 'Invalid scheduledDate.' });
+    }
+
+    const item = await prisma.cartItem.create({
       data: {
         userId,
         tripId,
-        type,
-        activityId,
-        transportListingId,
-        numberOfPersons: numberOfPersons || 1,
-        scheduledDate: scheduledDate ? new Date(scheduledDate) : null,
-        transportDetails: transportDetails ? JSON.stringify(transportDetails) : null,
-        price
-      }
+        type: bookingType,
+        activityId: bookingType === 'ACTIVITY' ? activityId : null,
+        transportListingId: bookingType === 'TRANSPORT' ? transportListingId : null,
+        numberOfPersons: qty,
+        scheduledDate: parsedDate,
+        transportDetails: serializedTransportDetails,
+        price: totalPrice,
+      },
+      include: CART_INCLUDE,
     });
 
-    return res.status(201).json({ message: 'Added to cart', item: cartItem });
+    return res.status(201).json({ message: 'Added to cart.', item });
   } catch (error) {
     logger.error('addToCart error:', error);
-    return res.status(500).json({ error: 'Internal server error.' });
+    return res.status(500).json({ error: 'Failed to add item to cart.' });
   }
 }
 
-// ─── DELETE /cart/:id ───────────────────────────────────────────────────
-async function removeFromCart(req, res) {
-  try {
-    const { id } = req.params;
-    const userId = req.user.userId;
-
-    const cartItem = await prisma.cartItem.findUnique({ where: { id } });
-    if (!cartItem) return res.status(404).json({ error: 'Item not found in cart.' });
-    if (cartItem.userId !== userId) return res.status(403).json({ error: 'Access denied.' });
-
-    await prisma.cartItem.delete({ where: { id } });
-
-    return res.status(200).json({ message: 'Item removed from cart.' });
-  } catch (error) {
-    logger.error('removeFromCart error:', error);
-    return res.status(500).json({ error: 'Internal server error.' });
-  }
-}
-
-// ─── PATCH /cart/:id ───────────────────────────────────────────────────
+// PATCH /cart/:id
 async function updateCartItem(req, res) {
   try {
-    const { id } = req.params;
     const userId = req.user.userId;
-    const { numberOfPersons } = req.body;
-
-    const cartItem = await prisma.cartItem.findUnique({
-      where: { id },
-      include: { activity: true }
-    });
-
-    if (!cartItem) return res.status(404).json({ error: 'Item not found in cart.' });
-    if (cartItem.userId !== userId) return res.status(403).json({ error: 'Access denied.' });
-
-    let newPrice = cartItem.price;
-    if (cartItem.type === 'ACTIVITY' && cartItem.activity) {
-      newPrice = cartItem.activity.price * (numberOfPersons || cartItem.numberOfPersons);
+    const { id } = req.params;
+    const qty = parsePositiveQty(req.body?.numberOfPersons);
+    if (!qty) {
+      return res.status(400).json({ error: 'numberOfPersons must be a positive integer.' });
     }
 
-    const updated = await prisma.cartItem.update({
+    const existing = await prisma.cartItem.findUnique({
+      where: { id },
+      include: {
+        activity: { select: { price: true } },
+        transportListing: { select: { pricePerDay: true } },
+      },
+    });
+    if (!existing) return res.status(404).json({ error: 'Cart item not found.' });
+    if (existing.userId !== userId) return res.status(403).json({ error: 'Access denied.' });
+
+    const unitPrice =
+      existing.type === 'TRANSPORT'
+        ? existing.transportListing?.pricePerDay ?? (existing.price / Math.max(1, existing.numberOfPersons))
+        : existing.activity?.price ?? (existing.price / Math.max(1, existing.numberOfPersons));
+
+    const item = await prisma.cartItem.update({
       where: { id },
       data: {
-        numberOfPersons: numberOfPersons || undefined,
-        price: newPrice
-      }
+        numberOfPersons: qty,
+        price: Number((unitPrice * qty).toFixed(2)),
+      },
+      include: CART_INCLUDE,
     });
 
-    return res.status(200).json({ message: 'Cart updated', item: updated });
+    return res.json({ item });
   } catch (error) {
     logger.error('updateCartItem error:', error);
-    return res.status(500).json({ error: 'Internal server error.' });
+    return res.status(500).json({ error: 'Failed to update cart item.' });
   }
 }
 
-// ─── POST /cart/checkout ────────────────────────────────────────────────
+// DELETE /cart/:id
+async function removeFromCart(req, res) {
+  try {
+    const userId = req.user.userId;
+    const { id } = req.params;
+
+    const existing = await prisma.cartItem.findUnique({ where: { id }, select: { userId: true } });
+    if (!existing) return res.status(404).json({ error: 'Cart item not found.' });
+    if (existing.userId !== userId) return res.status(403).json({ error: 'Access denied.' });
+
+    await prisma.cartItem.delete({ where: { id } });
+    return res.json({ success: true });
+  } catch (error) {
+    logger.error('removeFromCart error:', error);
+    return res.status(500).json({ error: 'Failed to remove cart item.' });
+  }
+}
+
+// POST /cart/checkout — Marketplace checkout works for all users including Free tier
 async function checkoutCart(req, res) {
   try {
     const userId = req.user.userId;
-    const { tripId } = req.body; // Can be undefined for personal bookings
+    const rawTripId = req.body?.tripId;
+    const tripId = rawTripId ? String(rawTripId).trim() : null;
 
-    // Get all cart items for this trip (or personal ones if tripId is null)
-    const cartItems = await prisma.cartItem.findMany({
-      where: { userId, tripId: tripId || null },
-      include: {
-        activity: true,
-        transportListing: true,
-      }
+    const items = await prisma.cartItem.findMany({
+      where: { userId, tripId },
+      include: CART_INCLUDE,
     });
 
-    if (cartItems.length === 0) {
-      return res.status(400).json({ error: 'Cart is empty.' });
+    if (items.length === 0) {
+      return res.status(400).json({ error: 'No cart items found to checkout.' });
     }
 
-    // Verify trip if tripId is provided
-    if (tripId) {
-      const trip = await prisma.trip.findUnique({ where: { id: tripId } });
-      if (!trip) return res.status(404).json({ error: 'Trip not found.' });
-    }
-
-    const totalAmount = cartItems.reduce((sum, item) => sum + item.price, 0);
-
-    if (totalAmount <= 0) {
-      return res.status(400).json({ error: 'Total amount is zero. Cannot checkout.' });
-    }
-
-    // Generate Razorpay Order
-    const amountInPaise = Math.round(totalAmount * 100);
-    const receipt = `cart_${(tripId || 'personal').substring(0, 8)}_${Date.now()}`;
-    const razorpayOrder = await razorpayService.createRazorpayOrder(amountInPaise, receipt);
-
-    // Create single Payment record with snapshot of items
-    // This allows us to recreate the bookings EXACTLY as they were when paid,
-    // even if the user modifies their cart before verification.
-    await prisma.payment.create({
-      data: {
-        userId,
-        amount: totalAmount,
-        currency: 'INR',
-        razorpayOrderId: razorpayOrder.id,
-        status: 'PENDING',
-        type: 'BOOKING',
-        metadata: {
-          tripId: tripId || null,
-          items: cartItems.map(item => ({
-            id: item.id,
-            type: item.type,
-            activityId: item.activityId,
-            transportListingId: item.transportListingId,
-            numberOfPersons: item.numberOfPersons,
-            price: item.price,
-            scheduledDate: item.scheduledDate,
-            transportDetails: item.transportDetails
-          }))
-        }
-      }
-    });
-
-    return res.status(200).json({
-      orderId: razorpayOrder.id,
-      amount: razorpayOrder.amount,
-      currency: razorpayOrder.currency,
-    });
-
-    return res.status(200).json(result);
+    const result = await bookingService.createCartOrder({ items, tripId, userId });
+    return res.json(result);
   } catch (error) {
-    logger.error('checkoutCart error:', error);
-    return res.status(500).json({ error: 'Checkout failed.' });
+    const errMsg = error?.error?.description || error?.message || 'Failed to checkout cart.';
+    logger.error('checkoutCart error:', errMsg);
+    return res.status(500).json({ error: errMsg });
   }
 }
 
 module.exports = {
   getCart,
   addToCart,
-  removeFromCart,
   updateCartItem,
-  checkoutCart
+  removeFromCart,
+  checkoutCart,
 };

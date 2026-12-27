@@ -365,6 +365,46 @@ async function generateSmartItinerary(tripId) {
       let prevSpot = null;
       let blockOrder = 0;
 
+      // --- External Reservations Block ---
+      const dayReservations = (trip.externalReservations || []).filter(res => {
+        if (!res.startTime) return false;
+        const resDate = new Date(res.startTime);
+        return resDate.toDateString() === dayDate.toDateString();
+      });
+
+      if (dayReservations.length > 0) {
+        let resSlot = await tx.slot.findFirst({
+          where: { dayId: itineraryDay.id, slotType: 'MORNING' }
+        });
+        if (!resSlot) {
+          resSlot = await tx.slot.create({
+            data: {
+              dayId: itineraryDay.id,
+              slotType: 'MORNING',
+              position: 0,
+              startTime: '00:00',
+              endTime: '23:59'
+            }
+          });
+        }
+        for (let r = 0; r < dayReservations.length; r++) {
+          const res = dayReservations[r];
+          await tx.block.create({
+            data: {
+              slotId: resSlot.id,
+              blockType: 'ACTIVITY',
+              title: `${res.providerName || 'Booking'}: ${res.type}`,
+              description: `Ref: ${res.bookingRef || 'N/A'}. From ${res.startLocation || 'N/A'} to ${res.endLocation || 'N/A'}. ${res.notes || ''}`,
+              startTime: res.startTime ? new Date(res.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : null,
+              endTime: res.endTime ? new Date(res.endTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : null,
+              duration: 60,
+              orderIndex: blockOrder++,
+              metadata: { isExternalReservation: true }
+            }
+          });
+        }
+      }
+
       // --- Inter-Destination Travel Block ---
       if (dayNumber > 1 && dayDestMap[dayNumber] !== dayDestMap[dayNumber - 1]) {
         const prevDest = await tx.destination.findUnique({ where: { id: dayDestMap[dayNumber - 1] } });

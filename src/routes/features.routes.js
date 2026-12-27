@@ -37,6 +37,8 @@ const {
   updateTripTransport,
   getTransportMarketplace,
 } = require('../controllers/features.controller');
+const { getTripRecap, getSharedRecap } = require('../controllers/recap.controller');
+const { upsertReview, listReviews, getMyReview, deleteReview } = require('../controllers/review.controller');
 
 // ─── Public Routes (no auth) ────────────────────────────────────────────
 
@@ -46,6 +48,10 @@ router.post('/auth/reset-password', resetPassword);
 
 // Feature 3: View Shared Trip
 router.get('/shared/trip/:token', getSharedTrip);
+router.get('/shared/trip/:token/recap', getSharedRecap);
+
+// Spot reviews (public read)
+router.get('/spots/:spotId/reviews', listReviews);
 
 // Feature 5: Real Weather
 router.get('/weather', getRealWeather);
@@ -57,6 +63,14 @@ router.get('/explore/spots/popular', explorePopularSpots);
 // ─── Protected Routes (require auth) ────────────────────────────────────
 
 router.use(authMiddleware);
+
+// Trip recap (Trip Memories)
+router.get('/trips/:tripId/recap', getTripRecap);
+
+// Spot reviews (verified visitors only)
+router.post('/spots/:spotId/reviews', upsertReview);
+router.get('/spots/:spotId/reviews/me', getMyReview);
+router.delete('/spots/:spotId/reviews', deleteReview);
 
 // Feature 1: Dashboard Stats
 router.get('/users/me/stats', getDashboardStats);

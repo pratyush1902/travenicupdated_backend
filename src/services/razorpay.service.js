@@ -53,27 +53,8 @@ function verifyWebhookSignature(body, signature) {
   return expectedSignature === signature;
 }
 
-/**
- * Initiates a refund for a payment
- * @param {string} paymentId - Razorpay payment ID
- * @param {number} amount - Amount in paise (optional, full refund if null)
- */
-async function initiateRefund(paymentId, amount = null) {
-  try {
-    const options = {};
-    if (amount) options.amount = amount;
-    
-    const refund = await razorpay.payments.refund(paymentId, options);
-    return refund;
-  } catch (error) {
-    logger.error('Razorpay initiateRefund error:', error);
-    throw error;
-  }
-}
-
 module.exports = {
   createRazorpayOrder,
   verifyPaymentSignature,
   verifyWebhookSignature,
-  initiateRefund,
 };
